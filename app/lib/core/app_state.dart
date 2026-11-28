@@ -74,6 +74,22 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Animations run while connecting and for 5s after the connection lands
+  /// (the connect celebration), then freeze so CPU stays ~0 even while
+  /// connected (v1.5.38). The 1s status poller rebuilds the UI while
+  /// connected, so the switch flips on the first tick after 5s. Idle and
+  /// hidden stay frozen (v1.5.36/1.5.37). _connectedAt is set when the
+  /// connection lands (connect flow + status poller) and cleared on
+  /// disconnect, so every fresh connect gets its own 5s.
+  bool get animationsActive {
+    if (windowHidden) return false;
+    if (isConnecting) return true;
+    if (!isConnected) return false;
+    final at = _connectedAt;
+    if (at == null) return true;
+    return DateTime.now().difference(at) < const Duration(seconds: 5);
+  }
+
   String coreId = 'firefox'; // 'firefox' (CLXY Hyper) or 'aether' (CLXY Quantum)
   String mode = 'VPN'; // 'VPN' or 'PROXY'
 

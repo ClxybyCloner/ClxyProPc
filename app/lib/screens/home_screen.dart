@@ -330,15 +330,15 @@ class HomeScreen extends StatelessWidget {
         final btnDiameter = compact ? 116.0 : 130.0;
 
         // Mute the repeating animations (power button, world map, route box)
-        // while the window is hidden in the tray (v1.5.36) and while the
-        // app is not connected (v1.5.37): their tickers otherwise keep
-        // scheduling 60fps frames for a screen nobody uses, which is what
-        // kept the app at ~30% CPU with the window open but idle. The
-        // animations still run while connecting and while connected, where
-        // they show live state.
+        // except while connecting and for 5s after the connection lands:
+        // their tickers otherwise keep scheduling 60fps frames forever,
+        // which is what kept the app at ~30% CPU even while connected.
+        // After 5s everything freezes (v1.5.38) and CPU goes quiet; the
+        // 1s status poller still rebuilds the screen, so the switch flips
+        // on the first tick after 5s. Idle and hidden stay frozen
+        // (v1.5.36/1.5.37).
         return TickerMode(
-          enabled:
-              !state.windowHidden && (state.isConnected || state.isConnecting),
+          enabled: state.animationsActive,
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 20.0),
             child: Column(
