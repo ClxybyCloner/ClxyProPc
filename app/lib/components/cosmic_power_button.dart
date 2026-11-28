@@ -68,6 +68,8 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
     return ClxyColors.purplePrimary.withOpacity(0.4);
   }
 
+  // Disconnected = plain neutral gray (v1.5.39): off reads as off at a
+  // glance. Connected keeps the blue/cyan it has now; connecting amber.
   Color get _coreStart {
     if (widget.connected) {
       return widget.isQuantum ? ClxyColors.quantumPurple : ClxyColors.cyanBright;
@@ -75,7 +77,7 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
     if (widget.connecting) {
       return ClxyColors.amberWarning;
     }
-    return const Color(0xFF1E293B);
+    return const Color(0xFF94A3B8);
   }
 
   Color get _coreMid {
@@ -85,7 +87,7 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
     if (widget.connecting) {
       return ClxyColors.bluePrimary;
     }
-    return const Color(0xFF0F172A);
+    return const Color(0xFF6B7280);
   }
 
   Color get _coreEnd {
@@ -95,7 +97,7 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
     if (widget.connecting) {
       return ClxyColors.purplePrimary;
     }
-    return const Color(0xFF1E1B4B);
+    return const Color(0xFF4B5563);
   }
 
   @override
@@ -137,15 +139,13 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
                   },
                 ),
               ] else ...[
-                // Idle breathing ring
+                // Idle breathing ring — gray like the button itself
+                // (v1.5.39); the old cyan ring read as "on" while off.
                 AnimatedBuilder(
                   animation: _breathController,
                   builder: (context, _) {
                     final breath = 0.98 + 0.06 * _breathController.value;
-                    final ringColor = (widget.isQuantum
-                            ? ClxyColors.quantumPurple
-                            : ClxyColors.cyanGlow)
-                        .withOpacity(0.16);
+                    const ringColor = Color(0xFF9CA3AF);
                     return Transform.scale(
                       scale: breath,
                       child: Container(
@@ -153,7 +153,8 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
                         height: bSize * 1.08,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          border: Border.all(color: ringColor, width: 1.0),
+                          border: Border.all(
+                              color: ringColor.withOpacity(0.25), width: 1.0),
                         ),
                       ),
                     );
@@ -176,7 +177,7 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
                   border: Border.all(
                     color: (widget.connected || widget.connecting)
                         ? const Color(0x99BAE6FD)
-                        : const Color(0x4794A3B8),
+                        : const Color(0x479CA3AF),
                     width: 1.5,
                   ),
                   boxShadow: [
