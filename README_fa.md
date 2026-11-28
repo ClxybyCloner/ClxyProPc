@@ -124,7 +124,7 @@ Get-FileHash ClxyPro-1.5.38-Windows-x64.zip -Algorithm SHA256
 <div dir="ltr">
 
 ```text
-2579a57721e4cdb3591d21c79f3f517a972d58c914181842fcde04d9947cd9a8  ClxyPro-1.5.37-Windows-x64.zip
+f47dc4d7a88f555182574dd1bc289b7fc6b1dcfb0e8f3e9ea4e1684121f793d9  ClxyPro-1.5.38-Windows-x64.zip
 ```
 
 </div>
