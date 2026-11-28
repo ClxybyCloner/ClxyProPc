@@ -9,6 +9,7 @@ import 'models.dart';
 import 'prefs.dart';
 import 'psiphon_exit.dart';
 import 'quantum_sub.dart';
+import 'serial_check.dart';
 import 'tun_service.dart';
 
 enum VpnStatus { idle, connecting, connected, disconnecting, failed }
@@ -25,6 +26,20 @@ class AppState extends ChangeNotifier {
   VpnStatus status = VpnStatus.idle;
   String statusLabel = 'Ready to Protect';
   String? errorMessage;
+
+  /// Remaining days on the serial, from the last panel check; -1 until
+  /// a check returns one. Shown as the "N days left" pill on Home.
+  int serialDaysLeft = -1;
+
+  /// Why the serial dialog reopened after an unlock (expired / locked
+  /// serial) — shown inside the dialog so the user knows what happened.
+  /// Set by [handleLockedSerial], read and cleared by the UI prompt.
+  String? serialNotice;
+
+  /// Asked to show the serial dialog after the panel killed the old
+  /// serial (expired/revoked). Set once by the UI, which owns the
+  /// dialog; returns true when the user entered a new serial.
+  Future<bool> Function(bool forHyper, String notice)? onSerialLocked;
 
   /// True while the window is hidden in the tray (close-to-tray). The home
   /// animations mute via TickerMode and the pollers slow down; the status
@@ -55,6 +70,9 @@ class AppState extends ChangeNotifier {
         _corePaused = false;
         _startCore();
       }
+      // Showing the window is the PC's app-open moment (Android's
+      // onResume): refresh the serial's remaining days after midnight.
+      refreshSerialDays();
     }
     notifyListeners();
   }
@@ -142,6 +160,12 @@ class AppState extends ChangeNotifier {
 
     // Start core process in background
     _startCore();
+
+    // Restore the cached remaining-days number so the home pill shows
+    // it before the first check of the day runs; refresh it after
+    // midnight so the number is never a day stale.
+    serialDaysLeft = Prefs.serialDaysLeft;
+    refreshSerialDays();
 
     // Check updates on startup
     checkUpdates();
@@ -474,21 +498,46 @@ class AppState extends ChangeNotifier {
   Future<void> connect({
     required Future<bool> Function(bool forHyper) onNeedSerial,
   }) async {
-    // Serial gate (v1.5.31): the first connect of each engine asks for a
-    // serial (QuantumSerial), and only an unlocked engine may connect.
-    // The flags are separate: a Quantum unlock does not unlock Hyper,
-    // and vice versa. The engine itself is the aether sidecar now
-    // (v1.5.22): the daemon scans for a relay in the background, and
-    // the connect below waits for it to serve before probing traffic.
-    if (isQuantum && !Prefs.quantumUnlocked) {
-      final unlocked = await onNeedSerial(false);
+    // Serial gate (v1.5.40, Android v1.5.35–v1.5.43): one serial entry
+    // unlocks BOTH engines — the other engine never asks again. A
+    // device unlocked before the online system has no stored serial
+    // hash, so it asks once more, on its next connect, to capture it —
+    // after that, the online check below takes over.
+    var serialCheckedToday = false;
+    if (!Prefs.serialUnlocked || Prefs.serialHash.isEmpty) {
+      final unlocked = await onNeedSerial(isHyper);
       if (!unlocked) {
         return;
       }
-    } else if (isHyper && !Prefs.hyperUnlocked) {
-      final unlocked = await onNeedSerial(true);
-      if (!unlocked) {
-        return;
+    } else {
+      // Already unlocked: the panel check runs at most once a day — on
+      // the first connect after midnight — so it never slows connects
+      // down. Every other connect today goes straight through, then
+      // re-checks in the background (see _checkSerialAfterConnect): a
+      // serial cut mid-day must bite on the next connect, not tomorrow.
+      final hash = Prefs.serialHash;
+      if (Prefs.serialCheckDay == todayDay()) {
+        serialCheckedToday = true;
+      } else {
+        final result = await SerialCheck.check(hash);
+        if (result is SerialActive) {
+          addLog('serial', 'active, ${result.daysLeft} days left');
+          Prefs.serialCheckDay = todayDay();
+          Prefs.serialDaysLeft = result.daysLeft;
+          serialDaysLeft = result.daysLeft;
+          notifyListeners();
+        } else if (result is SerialLocked) {
+          // The lock dialog asks for a new serial; entering one starts
+          // a fresh connect from the dialog's onActivated, so this
+          // connect just ends here.
+          await handleLockedSerial(result.reason);
+          return;
+        } else {
+          // No verdict today (offline / rate-limited / unknown):
+          // count the day as checked, so the next connects today are
+          // instant, and try again tomorrow.
+          Prefs.serialCheckDay = todayDay();
+        }
       }
     }
 
@@ -700,6 +749,10 @@ class AppState extends ChangeNotifier {
       addLog('VPN', 'Tunnel connected. Reachability verification passed.');
       _updateRouteInfo();
       checkUpdates();
+      // This connect skipped the once-a-day gate: re-check in the
+      // background now that the tunnel is up (v1.5.42) — a serial cut
+      // mid-day tears the tunnel down instead of waiting for tomorrow.
+      if (serialCheckedToday) _checkSerialAfterConnect();
     } catch (e) {
       status = VpnStatus.failed;
       statusLabel = 'Connection Failed';
@@ -707,6 +760,111 @@ class AppState extends ChangeNotifier {
       addLog('Error', 'Connect failed: $e');
     }
     notifyListeners();
+  }
+
+  /// A Locked verdict (expired/revoked): clear the unlock, tear down
+  /// any running tunnel, and ask for a new serial. The dialog itself
+  /// lives in the UI ([onSerialLocked]); a new serial entered there
+  /// starts a fresh connect from the dialog's onActivated.
+  Future<void> handleLockedSerial(String reason) async {
+    addLog('serial', '$reason, unlock cleared');
+    Prefs.hyperUnlocked = false;
+    Prefs.quantumUnlocked = false;
+    Prefs.serialHash = '';
+    Prefs.serialDaysLeft = -1;
+    serialDaysLeft = -1;
+    notifyListeners();
+    if (status == VpnStatus.connected ||
+        status == VpnStatus.connecting) {
+      await disconnect();
+    }
+    serialNotice = reason == 'expired'
+        ? 'Your serial has expired — the days on your plan ran out. Enter a new serial to connect again.'
+        : 'Your serial was locked. Enter a new serial to connect again.';
+    await onSerialLocked?.call(isHyper, reason);
+  }
+
+  /// Re-check after a connect that skipped the once-a-day gate. The
+  /// connect itself is never delayed; if the panel now says Locked
+  /// (e.g. the serial was cut mid-day), the tunnel is torn down and
+  /// a new serial is asked for. Active refreshes the days number too.
+  Future<void> _checkSerialAfterConnect() async {
+    final hash = Prefs.serialHash;
+    if (hash.isEmpty) return;
+    final result = await SerialCheck.check(hash);
+    if (result is SerialActive) {
+      Prefs.serialCheckDay = todayDay();
+      Prefs.serialDaysLeft = result.daysLeft;
+      serialDaysLeft = result.daysLeft;
+      notifyListeners();
+    } else if (result is SerialLocked) {
+      await handleLockedSerial(result.reason);
+    }
+    // Unknown: nothing to do — the day was already counted as checked.
+  }
+
+  /// Refreshes the displayed remaining days after midnight (once a day,
+  /// in the background, never blocking a connect). A Locked verdict is
+  /// left for connect() to handle at the next connect.
+  Future<void> refreshSerialDays() async {
+    final hash = Prefs.serialHash;
+    if (hash.isEmpty) return;
+    // If we already have today's number, nothing to do. But if the
+    // number was never stored — e.g. the day was already checked by
+    // an older version that did not save it — fetch it even though
+    // the day was checked, or the home pill has nothing to show.
+    if (Prefs.serialCheckDay == todayDay() && Prefs.serialDaysLeft >= 0) {
+      return;
+    }
+    final result = await SerialCheck.check(hash);
+    if (result is SerialActive) {
+      Prefs.serialCheckDay = todayDay();
+      Prefs.serialDaysLeft = result.daysLeft;
+      serialDaysLeft = result.daysLeft;
+      notifyListeners();
+    } else if (result is SerialUnknown) {
+      Prefs.serialCheckDay = todayDay();
+    }
+    // Locked: Unit — connect() handles it next time.
+  }
+
+  /// Forced refresh of the remaining days, from the home pill tap.
+  /// The once-a-day gate exists so panel edits mid-day do not show
+  /// until tomorrow — tapping the pill asks the panel right now, in
+  /// the background, without touching any connect. A Locked verdict
+  /// clears the unlock exactly like connect() does at connect time.
+  /// [refreshingSerialDays] is true while the ask is in flight, so the
+  /// pill shows "…" instead of a stale number.
+  bool refreshingSerialDays = false;
+
+  Future<void> refreshSerialDaysNow() async {
+    final hash = Prefs.serialHash;
+    if (hash.isEmpty || refreshingSerialDays) return;
+    refreshingSerialDays = true;
+    notifyListeners();
+    try {
+      final result = await SerialCheck.check(hash);
+      if (result is SerialActive) {
+        addLog('serial', 'manual refresh, ${result.daysLeft} days left');
+        Prefs.serialCheckDay = todayDay();
+        Prefs.serialDaysLeft = result.daysLeft;
+        serialDaysLeft = result.daysLeft;
+      } else if (result is SerialLocked) {
+        await handleLockedSerial(result.reason);
+      }
+      // Unknown: the old number stays.
+    } finally {
+      refreshingSerialDays = false;
+      notifyListeners();
+    }
+  }
+
+  /// Local calendar day, for the once-a-day serial check.
+  static int todayDay() {
+    final now = DateTime.now();
+    final dayOfYear =
+        now.difference(DateTime(now.year, 1, 1)).inDays + 1;
+    return now.year * 1000 + dayOfYear;
   }
 
   Future<void> disconnect() async {

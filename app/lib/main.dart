@@ -98,6 +98,16 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _appState.addListener(_onStateChanged);
+    // The serial dialog after a lock (expired/revoked) lives here — the
+    // UI owns it, AppState only asks. A new serial entered there starts
+    // a fresh connect right away, like Android's onActivated → toggle().
+    _appState.onSerialLocked = (forHyper, reason) async {
+      final ok = await _promptSerial(forHyper);
+      if (ok) {
+        _appState.connect(onNeedSerial: _promptSerial);
+      }
+      return ok;
+    };
     _initDesktop();
   }
 
@@ -154,24 +164,28 @@ class _MainShellState extends State<MainShell> {
   }
 
   /// True when a background connect can proceed without the user. The only
-  /// step that needs the user before connecting is the serial (one per
-  /// engine); this build has no consent step, and sign-in is not a
-  /// connect prerequisite (the home button connects the same way without
-  /// a session).
+  /// step that needs the user before connecting is the serial (one entry
+  /// unlocks both engines); this build has no consent step, and sign-in is
+  /// not a connect prerequisite (the home button connects the same way
+  /// without a session). A device unlocked before the online system has
+  /// no stored serial hash, so it asks once more to capture it.
   bool _readyToConnect() {
-    if (_appState.isQuantum && !Prefs.quantumUnlocked) return false;
-    if (_appState.isHyper && !Prefs.hyperUnlocked) return false;
+    if (!Prefs.serialUnlocked || Prefs.serialHash.isEmpty) return false;
     return true;
   }
 
   /// Shows the serial dialog (same as the home screen's prompt). Used
   /// after sign-in: Android asks the serial at connect, after sign-in.
+  /// The lock notice (expired/revoked) rides on AppState and is read
+  /// and cleared here, so a first-time prompt shows none.
   Future<bool> _promptSerial(bool forHyper) async {
+    final notice = _appState.serialNotice;
+    _appState.serialNotice = null;
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => QuantumSerialDialog(
-        forHyper: forHyper,
+        notice: notice,
         onDismiss: () => Navigator.of(ctx).pop(false),
         onActivated: () => Navigator.of(ctx).pop(true),
       ),
@@ -234,9 +248,8 @@ class _MainShellState extends State<MainShell> {
             Navigator.of(context).pop();
             setState(() {});
             // Android connects right after sign-in (MainActivity toggle{}):
-            // sign-in first, then the serial at connect. Sign-in only
-            // exists in Hyper mode, so the dialog here is always the
-            // Hyper one.
+            // sign-in first, then the serial at connect. One serial entry
+            // unlocks both engines, so the dialog is the same either way.
             if (_appState.status == VpnStatus.idle) {
               _appState.connect(onNeedSerial: _promptSerial);
             }
@@ -263,6 +276,7 @@ class _MainShellState extends State<MainShell> {
                   setState(() => _activeTab = MainTab.servers);
                 },
                 onOpenSignIn: _openSignIn,
+                onRefreshDays: _appState.refreshSerialDaysNow,
               ),
               ServersScreen(
                 state: _appState,

@@ -16,14 +16,25 @@ class QuantumSerial {
     'd608322903567e9ad2e4971aacdd2042a47b79908b94662cd1f1321e76cd1d08',
   };
 
+  /// SHA-256 hex of the normalized serial (dashes stripped, uppercased).
+  /// The app stores this hash — never the serial itself — so every
+  /// connect can ask the panel whether the serial is still good.
+  static String hashOf(String code) {
+    final normalized = code
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final bytes = utf8.encode(normalized);
+    final digest = sha256.convert(bytes);
+    return digest.toString();
+  }
+
   static bool isValid(String code) {
     final normalized = code
         .trim()
         .toUpperCase()
         .replaceAll(RegExp(r'[^A-Z0-9]'), '');
     if (normalized.isEmpty) return false;
-    final bytes = utf8.encode(normalized);
-    final digest = sha256.convert(bytes);
-    return validHashes.contains(digest.toString());
+    return validHashes.contains(hashOf(code));
   }
 }

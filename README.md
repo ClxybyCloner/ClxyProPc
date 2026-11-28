@@ -30,10 +30,10 @@ newest build.
 
 ## ⬇️ Download
 
-**Latest: 1.5.39**, released November 28, 2026
+**Latest: 1.5.40**, released November 28, 2026
 
-- 📦 [Download the Windows x64 zip](https://github.com/ClxybyCloner/ClxyProPc/releases/download/v1.5.39/ClxyPro-1.5.39-Windows-x64.zip)
-- [View the SHA-256 checksum](https://github.com/ClxybyCloner/ClxyProPc/releases/download/v1.5.39/SHA256SUMS.txt)
+- 📦 [Download the Windows x64 zip](https://github.com/ClxybyCloner/ClxyProPc/releases/download/v1.5.40/ClxyPro-1.5.40-Windows-x64.zip)
+- [View the SHA-256 checksum](https://github.com/ClxybyCloner/ClxyProPc/releases/download/v1.5.40/SHA256SUMS.txt)
 - 🗂️ [Browse all releases](https://github.com/ClxybyCloner/ClxyProPc/releases)
 
 The source code lives in this repository.
@@ -111,7 +111,7 @@ A subscription is required to use CLXY.
 In PowerShell, calculate the zip's SHA-256:
 
 ```powershell
-Get-FileHash ClxyPro-1.5.39-Windows-x64.zip -Algorithm SHA256
+Get-FileHash ClxyPro-1.5.40-Windows-x64.zip -Algorithm SHA256
 ```
 
 Compare the output with this expected hash:
@@ -136,8 +136,8 @@ confirm the restart yourself. The app never installs anything behind your back.
 
 | | |
 |---|---|
-| Package | `ClxyPro-1.5.39-Windows-x64.zip` |
-| Version | `1.5.39` |
+| Package | `ClxyPro-1.5.40-Windows-x64.zip` |
+| Version | `1.5.40` |
 | Architecture | `x64` |
 | Minimum Windows | 10 / 11 |
 | Size | 34 MB download / 82 MB extracted |

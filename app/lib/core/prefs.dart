@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 class Prefs {
   static late Directory userDataDir;
@@ -94,13 +95,73 @@ class Prefs {
     _save();
   }
 
-  // Hyper has its own unlock flag (v1.5.31): the same serials, but a
-  // Quantum unlock does not unlock Hyper, and vice versa. Each engine
-  // asks once, on its first connect.
+  // Hyper has its own unlock flag (v1.5.31), but one serial entry now
+  // unlocks BOTH engines (v1.5.40, Android v1.5.43 reversal of the
+  // per-engine split): the flags are kept, with their old names, so a
+  // device unlocked on either side stays unlocked; see serialUnlocked.
   static bool get hyperUnlocked => _data['hyperUnlocked'] as bool? ?? false;
   static set hyperUnlocked(bool value) {
     _data['hyperUnlocked'] = value;
     _save();
+  }
+
+  /// True when the serial was entered once, on either engine — that one
+  /// entry covers Hyper and Quantum, so the other engine never asks for
+  /// a serial again.
+  static bool get serialUnlocked => quantumUnlocked || hyperUnlocked;
+
+  /// SHA-256 hex of the activated serial (dashes stripped, uppercased).
+  /// Kept so the once-a-day check can ask the owner's panel whether
+  /// this serial is still good; only the hash is stored, never the
+  /// serial itself. Empty on devices unlocked before the online system
+  /// — those ask for the serial once more, on their next connect, to
+  /// capture it.
+  static String get serialHash => _data['serialHash'] as String? ?? '';
+  static set serialHash(String value) {
+    _data['serialHash'] = value;
+    _save();
+  }
+
+  /// Local calendar day (year*1000 + day-of-year) of the last completed
+  /// online serial check. The check runs at most once a day — on the
+  /// first connect after midnight — so it never slows connects down.
+  static int get serialCheckDay => _data['serialCheckDay'] as int? ?? 0;
+  static set serialCheckDay(int value) {
+    _data['serialCheckDay'] = value;
+    _save();
+  }
+
+  /// Remaining days on the serial, from the last panel check (-1 = no
+  /// check has ever returned a number). Shown on the home screen and
+  /// refreshed together with the once-a-day check, after midnight.
+  static int get serialDaysLeft => _data['serialDaysLeft'] as int? ?? -1;
+  static set serialDaysLeft(int value) {
+    _data['serialDaysLeft'] = value;
+    _save();
+  }
+
+  /// Stable per-device id, sent to the panel at activation so it can
+  /// count distinct devices against the serial's max uses (Android
+  /// sends ANDROID_ID; Windows has no equivalent, so one is generated
+  /// once and kept in settings.json). Never the serial itself.
+  static String get deviceId {
+    var id = _data['deviceId'] as String? ?? '';
+    if (id.isEmpty) {
+      id = _newDeviceId();
+      _data['deviceId'] = id;
+      _save();
+    }
+    return id;
+  }
+
+  static String _newDeviceId() {
+    final rnd = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rnd.nextInt(256));
+    final hex =
+        bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+        '${hex.substring(20, 32)}';
   }
 
   // Psiphon exit behind Quantum (v1.5.31): on/off + the chosen egress
