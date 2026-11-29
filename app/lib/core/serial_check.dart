@@ -6,7 +6,7 @@ import 'quantum_serial.dart';
 
 /// Online serial check against the owner's hesabchi panel Worker
 /// (hesabchi.ashkanfadaeii.workers.dev, /api/serial/check). Direct port
-/// of Android's SerialCheck (v1.5.35–v1.5.43): the app asks at most once
+/// of Android's SerialCheck (v1.5.35–v1.5.45): the app asks at most once
 /// a day — on the first connect after midnight — whether the stored
 /// serial is still good: a serial whose member ran out of days comes
 /// back "expired", one the owner locked "revoked" — either clears the
@@ -14,7 +14,13 @@ import 'quantum_serial.dart';
 /// straight through, so the check never slows the app down.
 ///
 /// Only the SHA-256 hash of the serial leaves the device, as the `hash`
-/// query param; the serial itself is never sent or stored.
+/// query param; the serial itself is never sent or stored. The device id
+/// and human-readable model travel with every check and activation, so
+/// the panel can show the owner WHICH device uses a serial. Every call
+/// also carries `&tj=` (the device-local day as a Julian Day Number) so
+/// the panel counts remaining days from this machine's today, not the
+/// server's Tehran day — without it the two disagreed by one for half
+/// of every day on a US machine (Android 1.5.45, panel V2.9.45).
 ///
 /// Grace, by design: no verdict — network down, timeout, rate-limited
 /// (429), malformed reply, or a serial the panel does not know at all
@@ -28,12 +34,60 @@ class SerialCheck {
       'https://hesabchi.ashkanfadaeii.workers.dev/api/serial/activate?hash=';
   static const _timeout = Duration(seconds: 4);
 
-  /// Asks the panel whether [hash] is still good.
-  static Future<SerialResult> check(String hash) async {
+  /// Human-readable device model — sent with every check/activation so
+  /// the panel can show which device a serial is used on. Windows has
+  /// no phone model, so the machine identifies itself plainly.
+  static String deviceModel() => 'Windows PC';
+
+  /// The device-local day as a Julian Day Number. The panel counts
+  /// remaining days from "today" — but its server day is Tehran, and
+  /// this machine may be half a day behind (e.g. US/Eastern), so the
+  /// panel's number and the app's number disagreed by one for half of
+  /// every day. Sending the local JDN makes the panel count from this
+  /// machine's today, so the app number and the panel circle agree.
+  /// Same formula as Android's todayJdn() — verified: 2026-11-28 ->
+  /// 2461373, 2000-01-01 -> 2451545, 1970-01-01 -> 2440588.
+  static int todayJdn() {
+    final now = DateTime.now();
+    final y = now.year;
+    final m = now.month;
+    final d = now.day;
+    final a = (14 - m) ~/ 12;
+    final y2 = y + 4800 - a;
+    final m2 = m + 12 * a - 3;
+    return d + (153 * m2 + 2) ~/ 5 + 365 * y2 + y2 ~/ 4 - y2 ~/ 100 +
+        y2 ~/ 400 - 32045;
+  }
+
+  /// `&tj=<local JDN>` — always sent, see [todayJdn].
+  static String _todayQuery() => '&tj=${todayJdn()}';
+
+  /// `&device=` + `&model=` query suffix, empty when nothing to send.
+  static String _deviceQuery(String deviceId, String model) {
+    final parts = StringBuffer();
+    if (deviceId.isNotEmpty) {
+      parts.write('&device=${Uri.encodeComponent(deviceId)}');
+    }
+    if (model.isNotEmpty) {
+      parts.write('&model=${Uri.encodeComponent(model)}');
+    }
+    return parts.toString();
+  }
+
+  /// Asks the panel whether [hash] is still good. The device id and
+  /// model ride along when given, so the panel learns which device
+  /// holds the serial (backfills models for devices that activated
+  /// before models were sent).
+  static Future<SerialResult> check(
+    String hash, {
+    String deviceId = '',
+    String model = '',
+  }) async {
     try {
       final res = await http
           .get(
-            Uri.parse('$_checkUrl$hash'),
+            Uri.parse(
+                '$_checkUrl$hash${_deviceQuery(deviceId, model)}${_todayQuery()}'),
             headers: const {'Accept': 'application/json'},
           )
           .timeout(_timeout);
@@ -62,13 +116,18 @@ class SerialCheck {
   /// When the panel cannot be reached, the activation still goes through
   /// (grace) — the limit only bites when the panel answers.
   static Future<SerialActivation> activate(
-      String code, String deviceId) async {
+    String code,
+    String deviceId, {
+    String model = '',
+  }) async {
     final hash = QuantumSerial.hashOf(code);
     if (!QuantumSerial.isValid(code)) {
-      final panel = await check(hash);
+      final panel =
+          await check(hash, deviceId: deviceId, model: model);
       if (panel is! SerialActive) return const SerialActivation.invalid();
     }
-    final registered = await _registerActivation(hash, deviceId);
+    final registered =
+        await _registerActivation(hash, deviceId, model: model);
     if (registered is _LimitReached) {
       return SerialActivation.limitReached(
           registered.uses, registered.maxUses);
@@ -78,12 +137,15 @@ class SerialCheck {
 
   /// Registers this device for the serial; see [activate].
   static Future<_RegisterResult> _registerActivation(
-      String hash, String deviceId) async {
+    String hash,
+    String deviceId, {
+    String model = '',
+  }) async {
     try {
       final res = await http
           .post(
             Uri.parse(
-                '$_activateUrl$hash&device=${Uri.encodeComponent(deviceId)}'),
+                '$_activateUrl$hash${_deviceQuery(deviceId, model)}${_todayQuery()}'),
             headers: const {'Accept': 'application/json'},
           )
           .timeout(_timeout);

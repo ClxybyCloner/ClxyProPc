@@ -527,7 +527,7 @@ class AppState extends ChangeNotifier {
     } else if (Prefs.serialCheckDay == todayDay()) {
       serialCheckedToday = true;
     } else {
-      final result = await SerialCheck.check(hash);
+      final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
       if (result is SerialActive) {
         addLog('serial', 'active, ${result.daysLeft} days left');
         Prefs.serialCheckDay = todayDay();
@@ -798,7 +798,7 @@ class AppState extends ChangeNotifier {
   Future<void> _checkSerialAfterConnect() async {
     final hash = Prefs.serialHash;
     if (hash.isEmpty) return;
-    final result = await SerialCheck.check(hash);
+    final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
     if (result is SerialActive) {
       Prefs.serialCheckDay = todayDay();
       Prefs.serialDaysLeft = result.daysLeft;
@@ -823,7 +823,7 @@ class AppState extends ChangeNotifier {
     if (Prefs.serialCheckDay == todayDay() && Prefs.serialDaysLeft >= 0) {
       return;
     }
-    final result = await SerialCheck.check(hash);
+    final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
     if (result is SerialActive) {
       Prefs.serialCheckDay = todayDay();
       Prefs.serialDaysLeft = result.daysLeft;
@@ -850,7 +850,7 @@ class AppState extends ChangeNotifier {
     refreshingSerialDays = true;
     notifyListeners();
     try {
-      final result = await SerialCheck.check(hash);
+      final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
       if (result is SerialActive) {
         addLog('serial', 'manual refresh, ${result.daysLeft} days left');
         Prefs.serialCheckDay = todayDay();

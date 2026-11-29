@@ -51,7 +51,7 @@ class _QuantumSerialDialogState extends State<QuantumSerialDialog> {
       _invalid = false;
       _limitReached = false;
     });
-    final result = await SerialCheck.activate(code, Prefs.deviceId);
+    final result = await SerialCheck.activate(code, Prefs.deviceId, model: SerialCheck.deviceModel());
     if (!mounted) return;
     setState(() => _checking = false);
     switch (result) {
