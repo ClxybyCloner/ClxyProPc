@@ -414,16 +414,6 @@ class HomeScreen extends StatelessWidget {
               // Speed stats row
               _buildSpeedRow(),
 
-              // Remaining days on the serial, synced with the once-a-day
-              // panel check — hidden until a check has ever returned a
-              // number. Tapping it asks the panel right now, so a days
-              // change made in the panel shows up immediately instead of
-              // tomorrow.
-              if (state.serialDaysLeft >= 0) ...[
-                const SizedBox(height: 10.0),
-                _buildDaysLeftPill(),
-              ],
-
               SizedBox(height: compact ? 2.0 : 6.0),
 
               // Dotted World Map with Cosmic Power Button
@@ -750,30 +740,42 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  /// "N days left" pill under the speed row. Tapping it asks the panel
-  /// right now (see [AppState.refreshSerialDaysNow]); while the ask is
-  /// in flight it shows "…" instead of the stale number.
-  Widget _buildDaysLeftPill() {
+  /// Days left on the serial, written in the account card (the card's
+  /// right side, next to the account): the number lives there, synced
+  /// with the once-a-day panel check — hidden until a check has ever
+  /// returned a number. Tapping it asks the panel right now, so a days
+  /// change made in the panel shows up immediately instead of tomorrow;
+  /// while the ask is in flight it shows "…" instead of the stale
+  /// number.
+  Widget _buildSerialDays() {
     final refreshing = state.refreshingSerialDays;
-    return GestureDetector(
+    return InkWell(
       onTap: refreshing ? null : onRefreshDays,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 6.0),
-        decoration: BoxDecoration(
-          color: ClxyColors.cardSurface,
-          borderRadius: BorderRadius.circular(12.0),
-          border: Border.all(
-            color: ClxyColors.cyanGlow.withValues(alpha: 0.4),
-            width: 1.0,
-          ),
-        ),
-        child: Text(
-          refreshing ? '…' : '${state.serialDaysLeft} days left',
-          style: const TextStyle(
-            color: ClxyColors.textPrimary,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w500,
-          ),
+      borderRadius: BorderRadius.circular(8.0),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Serial',
+              style: TextStyle(
+                color: ClxyColors.textDim,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 2.0),
+            Text(
+              refreshing ? '…' : '${state.serialDaysLeft} days left',
+              style: const TextStyle(
+                color: ClxyColors.cyanText,
+                fontSize: 13.0,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -836,27 +838,35 @@ class HomeScreen extends StatelessWidget {
                 ),
               ],
             ),
-            if (!hasSession)
-              InkWell(
-                onTap: onOpenSignIn,
-                borderRadius: BorderRadius.circular(8.0),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
-                  decoration: BoxDecoration(
-                    color: ClxyColors.cyanGlow.withOpacity(0.18),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (state.serialDaysLeft >= 0) _buildSerialDays(),
+                if (!hasSession) ...[
+                  if (state.serialDaysLeft >= 0) const SizedBox(width: 10.0),
+                  InkWell(
+                    onTap: onOpenSignIn,
                     borderRadius: BorderRadius.circular(8.0),
-                    border: Border.all(color: ClxyColors.cyanGlow.withOpacity(0.4), width: 1.0),
-                  ),
-                  child: const Text(
-                    'Sign In',
-                    style: TextStyle(
-                      color: ClxyColors.cyanText,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.bold,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                      decoration: BoxDecoration(
+                        color: ClxyColors.cyanGlow.withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(8.0),
+                        border: Border.all(color: ClxyColors.cyanGlow.withOpacity(0.4), width: 1.0),
+                      ),
+                      child: const Text(
+                        'Sign In',
+                        style: TextStyle(
+                          color: ClxyColors.cyanText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
+                ],
+              ],
+            ),
           ],
         ),
       ),

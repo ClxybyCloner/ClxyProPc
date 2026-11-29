@@ -509,35 +509,42 @@ class AppState extends ChangeNotifier {
       if (!unlocked) {
         return;
       }
+      // A serial was just entered (the hash was empty before): fall
+      // through to the panel check below, like Android's onActivated
+      // re-running toggle() — otherwise the days number is never
+      // fetched on this connect and stays hidden until a later refresh.
+    }
+    // Already unlocked, or just unlocked above: the panel check runs
+    // at most once a day — on the first connect after midnight — so it
+    // never slows connects down. Every other connect today goes
+    // straight through, then re-checks in the background (see
+    // _checkSerialAfterConnect): a serial cut mid-day must bite on the
+    // next connect, not tomorrow.
+    final hash = Prefs.serialHash;
+    if (hash.isEmpty) {
+      // The dialog sets the hash on activation; empty here only if the
+      // prompt returned true without one — proceed anyway.
+    } else if (Prefs.serialCheckDay == todayDay()) {
+      serialCheckedToday = true;
     } else {
-      // Already unlocked: the panel check runs at most once a day — on
-      // the first connect after midnight — so it never slows connects
-      // down. Every other connect today goes straight through, then
-      // re-checks in the background (see _checkSerialAfterConnect): a
-      // serial cut mid-day must bite on the next connect, not tomorrow.
-      final hash = Prefs.serialHash;
-      if (Prefs.serialCheckDay == todayDay()) {
-        serialCheckedToday = true;
+      final result = await SerialCheck.check(hash);
+      if (result is SerialActive) {
+        addLog('serial', 'active, ${result.daysLeft} days left');
+        Prefs.serialCheckDay = todayDay();
+        Prefs.serialDaysLeft = result.daysLeft;
+        serialDaysLeft = result.daysLeft;
+        notifyListeners();
+      } else if (result is SerialLocked) {
+        // The lock dialog asks for a new serial; entering one starts
+        // a fresh connect from the dialog's onActivated, so this
+        // connect just ends here.
+        await handleLockedSerial(result.reason);
+        return;
       } else {
-        final result = await SerialCheck.check(hash);
-        if (result is SerialActive) {
-          addLog('serial', 'active, ${result.daysLeft} days left');
-          Prefs.serialCheckDay = todayDay();
-          Prefs.serialDaysLeft = result.daysLeft;
-          serialDaysLeft = result.daysLeft;
-          notifyListeners();
-        } else if (result is SerialLocked) {
-          // The lock dialog asks for a new serial; entering one starts
-          // a fresh connect from the dialog's onActivated, so this
-          // connect just ends here.
-          await handleLockedSerial(result.reason);
-          return;
-        } else {
-          // No verdict today (offline / rate-limited / unknown):
-          // count the day as checked, so the next connects today are
-          // instant, and try again tomorrow.
-          Prefs.serialCheckDay = todayDay();
-        }
+        // No verdict today (offline / rate-limited / unknown):
+        // count the day as checked, so the next connects today are
+        // instant, and try again tomorrow.
+        Prefs.serialCheckDay = todayDay();
       }
     }
 
