@@ -327,6 +327,7 @@ class AppState extends ChangeNotifier {
           status = VpnStatus.idle;
           statusLabel = 'Disconnected';
           _connectedAt = null;
+          elapsedSeconds = 0;
           downRate = '0,0';
           upRate = '0,0';
           _updateRouteInfo();
@@ -753,6 +754,7 @@ class AppState extends ChangeNotifier {
       status = VpnStatus.connected;
       statusLabel = 'Connected & Protected';
       _connectedAt = DateTime.now();
+      elapsedSeconds = 0;
       addLog('VPN', 'Tunnel connected. Reachability verification passed.');
       _updateRouteInfo();
       checkUpdates();
@@ -889,6 +891,7 @@ class AppState extends ChangeNotifier {
     status = VpnStatus.idle;
     statusLabel = 'Ready to Protect';
     _connectedAt = null;
+    elapsedSeconds = 0;
     downRate = '0,0';
     upRate = '0,0';
     _updateRouteInfo();

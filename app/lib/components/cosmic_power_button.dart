@@ -112,10 +112,12 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
         widget.onTap();
       },
       onTapCancel: () => setState(() => _isPressed = false),
-      child: AnimatedScale(
+      // Plain Transform.scale, not AnimatedScale: Home sits under a
+      // TickerMode that mutes tickers while idle (v1.5.38), and a muted
+      // implicit animation freezes mid-flight — the button would stay
+      // shrunk after a disconnect tap. A snap needs no ticker.
+      child: Transform.scale(
         scale: _isPressed ? 0.92 : 1.0,
-        duration: const Duration(milliseconds: 150),
-        curve: Curves.easeOutBack,
         child: SizedBox(
           width: totalSize,
           height: totalSize,
@@ -162,9 +164,14 @@ class _CosmicPowerButtonState extends State<CosmicPowerButton>
                 ),
               ],
 
-              // Central button circle
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 380),
+              // Central button circle — a plain Container, NOT an
+              // AnimatedContainer: the 380ms blue<->gray fade froze
+              // mid-flight under Home's idle TickerMode (v1.5.38), so
+              // after a disconnect the disc stayed blue with its glow
+              // instead of turning gray (v1.5.39's change never showed).
+              // The color must follow state instantly; no ticker may
+              // stand between the state and the color.
+              Container(
                 width: bSize,
                 height: bSize,
                 decoration: BoxDecoration(
