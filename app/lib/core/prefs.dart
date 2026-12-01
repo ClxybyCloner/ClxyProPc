@@ -270,6 +270,18 @@ class Prefs {
     _save();
   }
 
+  /// True when the Quantum relay in `server('aether')` is the app's own
+  /// auto-pick (or nothing was ever picked) rather than the user's
+  /// explicit choice in the Servers screen (v1.5.44). The auto-pick is
+  /// a ping guess: it must never outrank the relay the core PROVED by
+  /// serving (aether-peer.txt), or a dead guess keeps winning the
+  /// quick stage. Missing on older installs = true (auto).
+  static bool get serverAetherAuto => _data['server_aether_auto'] as bool? ?? true;
+  static set serverAetherAuto(bool value) {
+    _data['server_aether_auto'] = value;
+    _save();
+  }
+
   // FxA Session
   static String get sessionToken {
     if (sessionFile.existsSync()) {

@@ -324,6 +324,14 @@ class AppState extends ChangeNotifier {
           if (st.latencyMs > 0) latencyMs = st.latencyMs;
           notifyListeners();
         } else if (!st.connected && !st.busy && status == VpnStatus.connected) {
+          // The tunnel died mid-use (v1.5.44): say so in the log, with
+          // the core's reason. Before this the tab went silent and a
+          // drop left no trace to show what happened.
+          final reason = st.aetherMessage.isNotEmpty
+              ? st.aetherMessage
+              : st.phaseMessage;
+          addLog('Warn',
+              reason.isNotEmpty ? 'Tunnel dropped: $reason' : 'Tunnel dropped.');
           status = VpnStatus.idle;
           statusLabel = 'Disconnected';
           _connectedAt = null;
@@ -877,6 +885,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    // A disconnect while a connect is still scanning cancels the
+    // attempt (v1.5.44): log that, or the log reads as if the attempt
+    // silently died — which is how the 2026-12-01 "two failed taps"
+    // looked, when both were cancelled mid-scan.
+    final wasConnecting = status == VpnStatus.connecting;
     status = VpnStatus.disconnecting;
     statusLabel = 'Disconnecting…';
     notifyListeners();
@@ -895,7 +908,7 @@ class AppState extends ChangeNotifier {
     downRate = '0,0';
     upRate = '0,0';
     _updateRouteInfo();
-    addLog('VPN', 'Disconnected.');
+    addLog('VPN', wasConnecting ? 'Connect cancelled.' : 'Disconnected.');
     // A disconnect from the tray leaves the app hidden and idle: park
     // the core too, like closing the window does (v1.5.37).
     _parkCoreIfIdle();
@@ -950,7 +963,29 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _applyQuantumPeer() async {
+    final file = File(
+        '${Prefs.userDataDir.path}${Platform.pathSeparator}aether-peer.txt');
+    // Priority (v1.5.44): an explicit user pin wins; else the relay the
+    // core PROVED by serving (aether-peer.txt, written only on serve
+    // since v1.5.44 — Android's KEY_CACHED_PEER rule); else a fresh
+    // ping-pick. A ping guess never overwrites the proven peer and is
+    // never persisted: on 2026-12-01 the ping-fastest relay
+    // (162.159.198.2:8095) refused MASQUE outright (10061) and the
+    // next guess dropped data-plane traffic, burning the 12s quick
+    // stage twice while a proven relay would have served at once.
+    // Auto leaves the file alone when it already holds a proven peer:
+    // the supervisor reads it directly for the quick stage.
     var peer = Prefs.server('aether');
+    if (peer.isEmpty || Prefs.serverAetherAuto) {
+      final cached = await _readCachedQuantumPeer(file);
+      if (cached.isNotEmpty) {
+        if (cached != peer) {
+          addLog('VPN', 'Quantum relay cached: $cached');
+        }
+        return;
+      }
+      peer = '';
+    }
     if (peer.isEmpty && servers.isNotEmpty) {
       // No relay pinned (fresh install, or the user never picked one
       // in the Servers screen): ping every relay in parallel and pin
@@ -969,21 +1004,30 @@ class AppState extends ChangeNotifier {
         ..sort((a, b) => a.ms.compareTo(b.ms));
       if (reachable.isNotEmpty) {
         final best = reachable.first;
-        Prefs.setServer('aether', best.key, best.label);
         peer = best.key;
         addLog('VPN',
             'Quantum relay auto-pinned: ${best.label} (${best.ms}ms)');
       }
     }
     if (peer.isEmpty) return;
-    final file = File(
-        '${Prefs.userDataDir.path}${Platform.pathSeparator}aether-peer.txt');
     try {
       await file.writeAsString(peer);
       addLog('VPN', 'Quantum relay pinned: $peer');
     } catch (e) {
       addLog('Warn', 'Could not pin Quantum relay: $e');
     }
+  }
+
+  /// The relay the core saved after its last serve (aether-peer.txt),
+  /// or '' when there is none or it is not a valid endpoint.
+  Future<String> _readCachedQuantumPeer(File file) async {
+    try {
+      final raw = (await file.readAsString()).trim();
+      if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$').hasMatch(raw)) {
+        return raw;
+      }
+    } catch (_) {}
+    return '';
   }
 
   Future<void> loadServers() async {
@@ -1083,7 +1127,10 @@ class AppState extends ChangeNotifier {
     if (isQuantum) {
       // The key is the relay endpoint; it is written to the peer file
       // at connect time (see _applyQuantumPeer). Empty key = Auto.
+      // The flag records provenance (v1.5.44): a user pick outranks
+      // the core's proven peer; an auto-pick never does.
       Prefs.setServer('aether', key, label);
+      Prefs.serverAetherAuto = key.isEmpty;
       _updateRouteInfo();
       notifyListeners();
       return;

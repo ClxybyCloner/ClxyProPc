@@ -24,6 +24,16 @@ class _LogsScreenState extends State<LogsScreen> {
   final TextEditingController _filterCtrl = TextEditingController();
   String _query = '';
 
+  /// New entries land at the TOP of the list (index 0), but a plain
+  /// ListView never follows them: during the connect flood each insert
+  /// pushes the visible content down, so the user ends up staring at
+  /// old lines at the bottom while the newest pile up above (the
+  /// 2026-12-01 "log stops after connect"). Follow the newest while
+  /// the user sits near the top; once they scroll down to read old
+  /// lines, leave them alone.
+  final ScrollController _scrollCtrl = ScrollController();
+  int _lastCount = 0;
+
   @override
   void initState() {
     super.initState();
@@ -34,8 +44,22 @@ class _LogsScreenState extends State<LogsScreen> {
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _filterCtrl.dispose();
     super.dispose();
+  }
+
+  void _followNewest(int count) {
+    // Runs after the frame (called from build via a post-frame
+    // callback): only when entries actually grew, and only while the
+    // user is near the top (within a few lines).
+    if (count <= _lastCount) {
+      _lastCount = count;
+      return;
+    }
+    _lastCount = count;
+    if (!_scrollCtrl.hasClients || _scrollCtrl.offset > 120) return;
+    if (_scrollCtrl.offset > 0) _scrollCtrl.jumpTo(0);
   }
 
   void _copyAll(List<LogEntry> logs) {
@@ -70,6 +94,11 @@ class _LogsScreenState extends State<LogsScreen> {
       }
       return true;
     }).toList();
+
+    if (filtered.isNotEmpty) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _followNewest(filtered.length));
+    }
 
     return Scaffold(
       backgroundColor: ClxyColors.bgTop,
@@ -151,6 +180,7 @@ class _LogsScreenState extends State<LogsScreen> {
                     child: Text('No log entries match criteria', style: TextStyle(color: ClxyColors.textDim, fontSize: 12)),
                   )
                 : ListView.builder(
+                    controller: _scrollCtrl,
                     padding: const EdgeInsets.all(12.0),
                     itemCount: filtered.length,
                     itemBuilder: (ctx, i) {

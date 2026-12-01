@@ -179,6 +179,7 @@ func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer string) erro
 	p.stage = stage
 	p.lastErr = nil
 	p.terminal = false
+	p.discoveredPeer = ""
 	p.socksPort = port
 	p.servingCh = make(chan struct{})
 	p.done = make(chan struct{})
@@ -208,16 +209,30 @@ func (p *Process) pumpLogs(stdout io.Reader) {
 				close(servingCh)
 			}
 			p.mu.Unlock()
+			// The relay that served is proven working — only now is it
+			// worth caching for the next run's fast reconnect (Android's
+			// AetherCore writes KEY_CACHED_PEER only on serve, too).
+			// Saving on any IP mention cached the failing forced peer
+			// of a dead quick stage instead, so the next connect
+			// burned its 12s on the same dead relay (2026-12-01).
+			if peer := p.DiscoveredPeer(); peer != "" {
+				p.savePeer(peer)
+			}
 		}
 		if match := peerRegex.FindString(line); match != "" {
 			if !strings.HasPrefix(match, "127.0.0.1") && !strings.HasPrefix(match, "0.0.0.0") {
-				// Persist first, then publish: DiscoveredPeer
-				// non-empty means the peer is already cached
-				// for the next run's fast reconnect.
-				p.savePeer(match)
 				p.mu.Lock()
 				p.discoveredPeer = match
+				serving := p.serving
 				p.mu.Unlock()
+				// A candidate seen while already serving is the relay
+				// in use (a mid-use relay switch): it is proven by
+				// the fact the tunnel is up, so persist it. A
+				// candidate seen before the marker is only a guess —
+				// it is persisted when the marker arrives, above.
+				if serving {
+					p.savePeer(match)
+				}
 			}
 		}
 	}

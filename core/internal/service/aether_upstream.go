@@ -167,6 +167,14 @@ func (e *proxyEngine) superviseAether(ctx context.Context, cachedPeer string) {
 			e.setAetherErr(err)
 			return
 		}
+		if ctx.Err() != nil {
+			// The engine is stopping (user cancelled, proxy off): the
+			// scan was cut short, it did not time out. Reporting a
+			// timeout here logged "stage timed out … budget=1m15s"
+			// for a stage that only ran 24s, and sent the user
+			// chasing a 75s budget the stage never got (2026-12-01).
+			return
+		}
 		// The scan found nothing in budget. Restage unless this was the
 		// last stage.
 		proc.MarkTimeout(st.budget)
