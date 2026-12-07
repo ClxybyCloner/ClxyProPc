@@ -599,6 +599,12 @@ class AppState extends ChangeNotifier {
       // peer file first, so the supervisor's quick-reconnect stage
       // dials it before falling back to the scan.
       if (isQuantum) {
+        // Quantum relays come from the panel (v1.5.45, Android
+        // v1.5.46): check on every Quantum connect, before the tunnel
+        // starts, so a new list is used by this connect. 3 s timeout,
+        // never throws — a dead panel must never block a connect.
+        // Hyper skips this.
+        await _refreshQuantumRelaysForConnect();
         await _applyQuantumPeer();
         await _applyExitRegion();
       }
@@ -1030,27 +1036,45 @@ class AppState extends ChangeNotifier {
     return '';
   }
 
+  /// Maps Quantum relays to the Servers-screen shape (shared by
+  /// loadServers and the connect-time panel refresh).
+  List<DisplayServer> _quantumDisplayServers(List<QuantumRelay> relays) =>
+      relays
+          .map((r) => DisplayServer(
+                key: r.endpoint,
+                flagCode: 'CF',
+                title: r.name,
+                city: r.endpoint,
+                countryName: r.name,
+              ))
+          .toList();
+
+  /// Panel check at Quantum connect (3 s): a fresh list replaces the
+  /// Servers list so this connect's auto-pin pings the new relays.
+  /// Never throws; anything else keeps the cached/bundled list.
+  Future<void> _refreshQuantumRelaysForConnect() async {
+    try {
+      final fresh = await refreshQuantumRelays(timeoutSeconds: 3);
+      if (fresh == null) return;
+      addLog('VPN', 'Quantum relay list updated: ${fresh.length} relays');
+      servers = _quantumDisplayServers(fresh);
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> loadServers() async {
     // A load started for one engine must never publish its list after
     // the user switched to the other engine (the Quantum fetch takes
     // seconds; a late arrival used to overwrite Hyper's list).
     final engine = coreId;
     if (isQuantum) {
-      // Quantum relays come from the MASQUE subscription, not the
-      // core — no daemon needed. Same list shape as Hyper's servers,
+      // Quantum relays come from the hesabchi panel, not the core —
+      // no daemon needed. Same list shape as Hyper's servers,
       // so the Servers screen works unchanged.
       try {
         final relays = await fetchQuantumRelays();
         if (coreId != engine) return;
-        servers = relays
-            .map((r) => DisplayServer(
-                  key: r.endpoint,
-                  flagCode: 'CF',
-                  title: r.name,
-                  city: r.endpoint,
-                  countryName: r.name,
-                ))
-            .toList();
+        servers = _quantumDisplayServers(relays);
         notifyListeners();
       } catch (_) {}
       return;

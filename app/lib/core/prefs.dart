@@ -270,6 +270,20 @@ class Prefs {
     _save();
   }
 
+  /// Version of the Quantum relay list currently cached, as returned by
+  /// the panel (`/api/quantum/sub`). Sent back as `?version=` so the
+  /// panel can answer `changed:false` when nothing is new — the app
+  /// only takes a list when its version differs. Empty until the first
+  /// successful panel fetch. Stored as a string: the panel's version is
+  /// a plain integer (12), and an old hash version mismatches once,
+  /// gets `changed:true`, and self-heals to the new numeric version.
+  static String get quantumSubVersion =>
+      _data['quantumSubVersion'] as String? ?? '';
+  static set quantumSubVersion(String value) {
+    _data['quantumSubVersion'] = value;
+    _save();
+  }
+
   /// True when the Quantum relay in `server('aether')` is the app's own
   /// auto-pick (or nothing was ever picked) rather than the user's
   /// explicit choice in the Servers screen (v1.5.44). The auto-pick is

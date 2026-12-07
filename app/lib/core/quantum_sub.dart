@@ -14,111 +14,168 @@ class QuantumRelay {
   const QuantumRelay({required this.name, required this.endpoint});
 }
 
-/// The subscription the relay list is fetched from (base64 list of
-/// masque:// URIs, one per line). Fetched at runtime so the list stays
-/// fresh; the last good copy is cached in user-data, and the bundled
-/// list below covers a first run with no network.
-const String quantumSubUrl =
-    'https://amir-sub.ashkanfadaeii.workers.dev/sub';
+/// What the panel answers: `changed:false` carries no relay list.
+class PanelResponse {
+  final bool changed;
+  final String version;
+  final List<QuantumRelay> relays;
 
-/// Endpoints from the live sub (2026-11-21), deduped by endpoint, in
-/// sub order. Only used when the sub cannot be fetched and no cache
-/// exists yet.
+  const PanelResponse(
+      {required this.changed, required this.version, required this.relays});
+}
+
+/// The Quantum relay list comes from the hesabchi panel, not from a sub
+/// URL in the app (v1.5.45, Android v1.5.46). The panel holds the sub URL
+/// (set by the owner in the panel UI), fetches it server-side, renames
+/// the remarks to ClXY, and serves the relay list with a simple integer
+/// version. Changing the sub URL in the panel swaps the relays with NO
+/// app update.
+const String quantumPanelUrl =
+    'https://hesabchi.ashkanfadaeii.workers.dev/api/quantum/sub';
+
+/// The 10 relays from the live Godfather sub (verified 2026-12-07), with
+/// the renamed remarks. The last two entries are the sub's own
+/// branding/countdown lines, kept as-is (same pass-through rule as
+/// before); the numbered ones are renamed to ClXY 1..8.
 const List<QuantumRelay> bundledQuantumRelays = [
-  QuantumRelay(name: 'ClXY 1', endpoint: '162.159.199.2:8095'),
-  QuantumRelay(name: 'ClXY 2', endpoint: '162.159.198.2:8095'),
-  QuantumRelay(name: 'ClXY 3', endpoint: '[2a14:7583:f764:64::a29f:c702]:8095'),
-  QuantumRelay(name: 'ClXY 4', endpoint: '[2a14:7583:f764:64::a29f:c602]:8095'),
-  QuantumRelay(name: 'ClXY 5', endpoint: 'us.v6.free.bestcf.eu.cc:8095'),
-  QuantumRelay(name: 'ClXY 6', endpoint: '[2606:4700:104::2]:8095'),
-  QuantumRelay(name: 'ClXY 7', endpoint: '[2606:4700:103::2]:8095'),
-  QuantumRelay(name: 'ClXY 10', endpoint: 'masque1.bestcf.eu.cc:443'),
-  QuantumRelay(name: 'ClXY 11', endpoint: 'masque2.bestcf.eu.cc:443'),
-  QuantumRelay(name: 'ClXY 14', endpoint: 'us.v6.free.bestcf.eu.cc:443'),
-  QuantumRelay(name: 'ClXY 15', endpoint: '[2602:fc59:b0:64::a29f:c601]:443'),
-  QuantumRelay(name: 'ClXY 16', endpoint: '162.159.198.160:443'),
-  QuantumRelay(name: 'ClXY 17', endpoint: '162.159.198.245:4443'),
-  QuantumRelay(name: 'ClXY 18', endpoint: '162.159.198.41:500'),
-  QuantumRelay(name: 'ClXY 19', endpoint: '162.159.198.96:4443'),
-  QuantumRelay(name: 'ClXY 20', endpoint: '162.159.198.171:500'),
+  QuantumRelay(name: 'ClXY 1', endpoint: '162.159.198.200:443'),
+  QuantumRelay(name: 'ClXY 2', endpoint: '162.159.198.237:443'),
+  QuantumRelay(name: 'ClXY 3', endpoint: '162.159.198.55:443'),
+  QuantumRelay(name: 'ClXY 4', endpoint: '162.159.198.26:443'),
+  QuantumRelay(name: 'ClXY 5', endpoint: '162.159.198.113:443'),
+  QuantumRelay(name: 'ClXY 6', endpoint: '162.159.198.2:8095'),
+  QuantumRelay(name: 'ClXY 7', endpoint: '162.159.199.2:8095'),
+  QuantumRelay(name: 'ClXY 8', endpoint: '162.159.198.2:443'),
+  QuantumRelay(name: 'Powered by Cloner', endpoint: '162.159.198.2:8443'),
+  QuantumRelay(name: '⏳ 30 روز مانده', endpoint: '162.159.199.2:8443'),
 ];
 
 /// Re-remarks relay names for display: the sub's remarks carry their
-/// owner's name ("Amir N"); the app shows its own brand instead.
-/// Anything that is not an "Amir" remark passes through unchanged.
+/// owner's name ("Godfather N", before that "Amir N"); the app shows its
+/// own brand instead. Anything that is not an owner remark passes
+/// through unchanged. (The panel renames server-side too; this is the
+/// safety net for labels from an old cache or pin.)
 String remarkRelayName(String name) {
+  if (name == 'Godfather') return 'ClXY';
+  if (name.startsWith('Godfather ')) return 'ClXY ${name.substring(10)}';
   if (name == 'Amir') return 'ClXY';
   if (name.startsWith('Amir ')) return 'ClXY ${name.substring(5)}';
   return name;
 }
-Future<List<QuantumRelay>> fetchQuantumRelays() async {
+
+/// The relay list without touching the network: the cached panel body
+/// when it parses, else the bundled fallback. Caches written before
+/// 1.5.45 hold a raw base64 sub body and no longer parse — they fall
+/// back to BUNDLED and are replaced by the next successful panel fetch.
+List<QuantumRelay> cachedQuantumRelays() {
+  try {
+    final cache = File(
+        '${Prefs.userDataDir.path}${Platform.pathSeparator}quantum-sub.txt');
+    if (!cache.existsSync()) {
+      return List<QuantumRelay>.from(bundledQuantumRelays);
+    }
+    final response = parsePanelResponse(cache.readAsStringSync());
+    if (response == null || !response.changed || response.relays.isEmpty) {
+      return List<QuantumRelay>.from(bundledQuantumRelays);
+    }
+    return response.relays;
+  } catch (_) {
+    return List<QuantumRelay>.from(bundledQuantumRelays);
+  }
+}
+
+/// Blocking network fetch from the panel: sends the stored version,
+/// returns the new relay list only when the panel says it changed.
+/// Returns null on any failure, on `changed:false`, and on an empty
+/// list. Never throws — a dead panel must never block a connect.
+Future<List<QuantumRelay>?> refreshQuantumRelays(
+    {int timeoutSeconds = 10}) async {
+  final storedVersion = Prefs.quantumSubVersion;
+  final url = storedVersion.isNotEmpty
+      ? '$quantumPanelUrl?version=${Uri.encodeComponent(storedVersion)}'
+      : quantumPanelUrl;
   final cache = File(
       '${Prefs.userDataDir.path}${Platform.pathSeparator}quantum-sub.txt');
   try {
     final client = HttpClient();
     try {
       final req = await client
-          .getUrl(Uri.parse(quantumSubUrl))
-          .timeout(const Duration(seconds: 10));
-      final res = await req.close().timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        final raw = await res.transform(utf8.decoder).join();
-        final relays = parseQuantumSub(raw);
-        if (relays.isNotEmpty) {
-          try {
-            await cache.writeAsString(raw);
-          } catch (_) {}
-          return relays;
-        }
-      }
+          .getUrl(Uri.parse(url))
+          .timeout(Duration(seconds: timeoutSeconds));
+      final res = await req.close().timeout(Duration(seconds: timeoutSeconds));
+      if (res.statusCode != 200) return null;
+      final raw = await res.transform(utf8.decoder).join();
+      final response = parsePanelResponse(raw);
+      if (response == null) return null;
+      if (!response.changed) return null;
+      if (response.relays.isEmpty) return null;
+      if (response.version.isEmpty) return null;
+      Prefs.quantumSubVersion = response.version;
+      try {
+        await cache.writeAsString(raw);
+      } catch (_) {}
+      return response.relays;
     } finally {
       client.close();
     }
-  } catch (_) {}
-  try {
-    if (await cache.exists()) {
-      final relays = parseQuantumSub(await cache.readAsString());
-      if (relays.isNotEmpty) return relays;
-    }
-  } catch (_) {}
-  return List<QuantumRelay>.from(bundledQuantumRelays);
+  } catch (_) {
+    return null;
+  }
 }
 
-/// Parses a base64 subscription body into relays, deduped by endpoint
-/// (first name wins). Only the endpoint and the display name are kept.
-List<QuantumRelay> parseQuantumSub(String raw) {
+/// The relay list: panel refresh (10 s) first, then the cached panel
+/// body, then the bundled fallback. Never throws.
+Future<List<QuantumRelay>> fetchQuantumRelays() async {
+  final fresh = await refreshQuantumRelays(timeoutSeconds: 10);
+  if (fresh != null) return fresh;
+  return cachedQuantumRelays();
+}
+
+/// The panel's answer: `{"ok":true,"changed":bool,"version":12|"<hex>",
+/// "relays":[{"endpoint":"1.2.3.4:443","name":"ClXY 1"}]}`. Returns null
+/// on `ok:false` or a malformed body. Relay endpoints are validated
+/// (splitEndpoint) and deduped, first name wins, panel order kept.
+/// The version arrives as a JSON number (12) or a string — both are
+/// stored as a string and sent back as `?version=`.
+PanelResponse? parsePanelResponse(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty) return [];
-  String decoded;
+  if (trimmed.isEmpty) return null;
+  Object? decoded;
   try {
-    var b64 = trimmed.replaceAll('-', '+').replaceAll('_', '/');
-    b64 += '=' * ((4 - b64.length % 4) % 4);
-    decoded = utf8.decode(base64.decode(b64));
+    decoded = jsonDecode(trimmed);
   } catch (_) {
-    return [];
+    return null;
   }
-  final seen = <String>{};
-  final relays = <QuantumRelay>[];
-  for (final line in decoded.split('\n')) {
-    final l = line.trim();
-    if (!l.startsWith('masque://')) continue;
-    final at = l.indexOf('@');
-    if (at < 0) continue;
-    final q = l.indexOf('?', at);
-    final hash = l.indexOf('#', at);
-    final end = q >= 0 ? q : (hash >= 0 ? hash : l.length);
-    final endpoint = l.substring(at + 1, end).trim();
-    if (endpoint.isEmpty || !seen.add(endpoint)) continue;
-    var name = endpoint;
-    if (hash >= 0 && hash + 1 < l.length) {
-      try {
-        name = Uri.decodeComponent(l.substring(hash + 1)).trim();
-      } catch (_) {}
-      if (name.isEmpty) name = endpoint;
-    }
-    relays.add(QuantumRelay(name: remarkRelayName(name), endpoint: endpoint));
+  if (decoded is! Map<String, dynamic>) return null;
+  if (decoded['ok'] != true) return null;
+  final version = (decoded['version']?.toString() ?? '').trim();
+  if (decoded['changed'] != true) {
+    return PanelResponse(changed: false, version: version, relays: const []);
   }
-  return relays;
+  if (version.isEmpty) return null;
+  final relays = parsePanelRelays(decoded['relays']);
+  if (relays == null) return null;
+  return PanelResponse(changed: true, version: version, relays: relays);
+}
+
+/// Parses the panel's `relays` array. Returns null when the array is
+/// missing or not a list; an empty list when it is present but nothing
+/// in it parses (the caller treats that as "keep the cached list").
+List<QuantumRelay>? parsePanelRelays(Object? array) {
+  if (array == null) return null;
+  if (array is! List) return null;
+  final seen = <String, String>{};
+  for (final item in array) {
+    if (item is! Map<String, dynamic>) continue;
+    final endpoint = (item['endpoint']?.toString() ?? '').trim();
+    if (splitEndpoint(endpoint) == null) continue;
+    var name = (item['name']?.toString() ?? '').trim();
+    if (name.isEmpty) name = endpoint;
+    seen.putIfAbsent(endpoint, () => name);
+  }
+  return seen.entries
+      .map((e) => QuantumRelay(endpoint: e.key, name: e.value))
+      .toList();
 }
 
 /// Splits an endpoint into (host, port). Handles IPv4/hostname
