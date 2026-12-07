@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'core_api.dart';
+import 'core_log_file.dart';
 import 'core_process.dart';
 import 'github_updates.dart';
 import 'models.dart';
@@ -44,9 +45,10 @@ class AppState extends ChangeNotifier {
   /// True while the window is hidden in the tray (close-to-tray). The home
   /// animations mute via TickerMode and the pollers slow down; the status
   /// poll keeps running at 10s so the tray icon still follows the
-  /// connection, and core-log polling stops (no logs are visible while
-  /// hidden). The elapsed timer is computed from _connectedAt inside the
-  /// status poll, so it needs no separate handling.
+  /// connection, and core-log polling slows to 10s too (v1.5.46: it used
+  /// to stop while hidden, so lines from the tray never reached the tab).
+  /// The elapsed timer is computed from _connectedAt inside the status
+  /// poll, so it needs no separate handling.
   bool windowHidden = false;
 
   /// True while the core was parked on purpose (idle in the tray, v1.5.37).
@@ -58,12 +60,13 @@ class AppState extends ChangeNotifier {
     if (windowHidden == hidden) return;
     windowHidden = hidden;
     _startPolling(); // rebuilds the status timer at the right interval
+    // The core-log timer rebuilds too (v1.5.46): 2s visible, 10s hidden.
+    // It used to stop while hidden, so lines from the tray never reached
+    // the tab — a tunnel that died in the tray left no trace to read.
+    _startCoreLogPolling();
     if (hidden) {
-      _coreLogTimer?.cancel();
-      _coreLogTimer = null;
       _parkCoreIfIdle();
     } else {
-      _startCoreLogPolling();
       // The core parks itself while the app sits idle in the tray
       // (v1.5.37): wake it now so the Servers list and status are live.
       if (_corePaused) {
@@ -268,6 +271,14 @@ class AppState extends ChangeNotifier {
       // A new daemon process restarts its log ids at 1: re-read from
       // the start, or the new process's first lines would be skipped.
       _lastCoreLogId = 0;
+      // Once per app run, seed the tab from the core's daily log file
+      // (v1.5.46): the file holds the complete record, including lines
+      // from before the app started and from a previous core process
+      // today, while the hub only holds this process's last 2000.
+      if (!_coreLogsSeeded) {
+        _coreLogsSeeded = true;
+        await _seedCoreLogs();
+      }
       _startCoreLogPolling();
       // Push the app's saved core/mode/location into the daemon so the
       // core matches what the UI shows after a restart.
@@ -1190,7 +1201,11 @@ class AppState extends ChangeNotifier {
 
   void _startCoreLogPolling() {
     _coreLogTimer?.cancel();
-    _coreLogTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    // 2s while the window is visible, 10s in the tray (v1.5.46): the
+    // poll used to stop while hidden, so lines from the tray never
+    // reached the tab. 10s is the status poller's hidden interval too.
+    _coreLogTimer = Timer.periodic(
+        Duration(seconds: windowHidden ? 10 : 2), (_) async {
       final api = coreProcess.api;
       if (api == null || _fetchingCoreLogs) return;
       _fetchingCoreLogs = true;
@@ -1198,33 +1213,90 @@ class AppState extends ChangeNotifier {
         final entries = await api.fetchLogs(after: _lastCoreLogId);
         if (entries.isEmpty) return;
         var maxId = _lastCoreLogId;
+        final lines = <CoreLogLine>[];
         for (final e in entries) {
           final id = e['id'] as int? ?? 0;
           if (id > maxId) maxId = id;
-          final msg = e['message'] as String? ?? '';
-          if (msg.isEmpty) continue;
-          // Core INFO lines are system detail: show them under the
-          // SYSTEM filter (the tab's fixed filter list has no CORE).
-          final raw = (e['level'] as String? ?? 'INFO').toUpperCase();
-          final level = raw == 'INFO' ? 'System' : raw;
-          logs.insert(
-            0,
-            LogEntry(
-              timestamp:
-                  DateTime.tryParse(e['time'] as String? ?? '') ??
-                      DateTime.now(),
-              level: level,
-              message: msg,
-            ),
-          );
+          final line = _coreLogLineFromHubEntry(e);
+          if (line == null) continue;
+          lines.add(line);
         }
+        _insertCoreLogLines(lines);
         _lastCoreLogId = maxId;
-        if (logs.length > 500) logs.removeRange(500, logs.length);
         notifyListeners();
       } finally {
         _fetchingCoreLogs = false;
       }
     });
+  }
+
+  /// One hub entry as a log line, or null when it carries no message.
+  CoreLogLine? _coreLogLineFromHubEntry(Map<String, dynamic> e) {
+    final msg = e['message'] as String? ?? '';
+    if (msg.isEmpty) return null;
+    return (
+      time: DateTime.tryParse(e['time'] as String? ?? '') ?? DateTime.now(),
+      level: (e['level'] as String? ?? 'INFO').toUpperCase(),
+      message: msg,
+    );
+  }
+
+  /// Inserts oldest-first lines at the top (newest first) and trims the
+  /// tab to the newest 500. Shared by the poller and the start-up seed.
+  void _insertCoreLogLines(List<CoreLogLine> lines) {
+    for (final line in lines) {
+      // Core INFO lines are system detail: show them under the
+      // SYSTEM filter (the tab's fixed filter list has no CORE).
+      final level = line.level == 'INFO' ? 'System' : line.level;
+      logs.insert(
+        0,
+        LogEntry(
+          timestamp: line.time,
+          level: level,
+          message: line.message,
+        ),
+      );
+    }
+    if (logs.length > 500) logs.removeRange(500, logs.length);
+  }
+
+  /// Whether the tab was seeded from the core's daily log file (once per
+  /// app run). The seed only matters at start, when the tab is empty:
+  /// on a later core restart the tab already holds the old lines and the
+  /// poller brings the new ones, so re-seeding would duplicate them.
+  bool _coreLogsSeeded = false;
+
+  /// Seeds the tab from the core's daily log file (v1.5.46): the file
+  /// holds the complete record — including lines from before the app
+  /// started and from a previous core process today — while the live
+  /// hub only holds the last 2000 entries of the current process. The
+  /// file only fills the gap before the hub's earliest entry; the hub
+  /// entries themselves come from the same fetch. Runs once per app run,
+  /// before the poller starts. Never throws.
+  Future<void> _seedCoreLogs() async {
+    final api = coreProcess.api;
+    if (api == null) return;
+    try {
+      final entries = await api.fetchLogs(after: 0);
+      final hubLines = <CoreLogLine>[];
+      DateTime? earliest;
+      var maxId = 0;
+      for (final e in entries) {
+        final id = e['id'] as int? ?? 0;
+        if (id > maxId) maxId = id;
+        final line = _coreLogLineFromHubEntry(e);
+        if (line == null) continue;
+        hubLines.add(line);
+        if (earliest == null || line.time.isBefore(earliest)) {
+          earliest = line.time;
+        }
+      }
+      final backfilled =
+          await readCoreLogBackfill(Prefs.userDataDir, before: earliest);
+      _insertCoreLogLines([...backfilled, ...hubLines]);
+      _lastCoreLogId = maxId;
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> checkUpdates({bool force = false}) async {
