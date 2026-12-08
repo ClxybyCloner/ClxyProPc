@@ -27,6 +27,13 @@ const ServingMarker = "socks5 server listening"
 
 // ErrMissing is returned when aether.exe is not on disk: Quantum cannot
 // run, and the caller must fail honestly instead of pretending to serve.
+// DefaultMasqueSNI is the SNI aether dials with when a relay has none of
+// its own (scan stages, and relays from an old list). It is chatgpt.com:
+// the SNI aether falls back to on its own validates the tunnel but
+// carries no traffic on the configs rotated 2026-12-07, so scans pass
+// this explicitly instead of leaving it to aether.
+const DefaultMasqueSNI = "chatgpt.com"
+
 var ErrMissing = errors.New("aether.exe is not installed")
 
 // Process manages the Quantum (Aether) native sidecar process. It is the
@@ -46,6 +53,9 @@ type Process struct {
 	// terminal is set once the scan is over for good (serving, or an
 	// error no restage can fix, such as a registration failure).
 	terminal       bool
+	// masqueSNI is the SNI this run dials with (set at Start, used when
+	// the working peer is saved so the next run dials the same SNI).
+	masqueSNI     string
 	discoveredPeer string
 	socksPort      int
 	workDir        string
@@ -118,9 +128,11 @@ func (p *Process) State() (state, message string) {
 
 // Start launches aether.exe with the exact Android CLI contract. useH3
 // selects the HTTP/3 scan; cachedPeer ("" for none) selects the fast
-// reconnect to the last working relay. A missing binary is an error:
+// reconnect to the last working relay; masqueSNI is the --masque-sni for
+// the run ("" for the default): the quick stage dials the cached relay
+// with its own SNI, scans use the default. A missing binary is an error:
 // a Quantum engine without its binary must fail, never fake-serve.
-func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer string) error {
+func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer, masqueSNI string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.running {
@@ -136,6 +148,15 @@ func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer string) erro
 		return fmt.Errorf("no free loopback port for the Quantum engine: %w", err)
 	}
 
+	// The MASQUE SNI for this run (v1.5.47): the quick stage dials the
+	// cached relay with its own SNI from the panel; scan stages use the
+	// default. Aether's own default SNI validates the tunnel but carries
+	// no traffic on the configs rotated 2026-12-07 (proven by a
+	// controlled test on the 162.159.198.200:443 edge), so the flag is
+	// passed on every stage, never left to aether.
+	if masqueSNI == "" {
+		masqueSNI = DefaultMasqueSNI
+	}
 	identityFile := filepath.Join(p.workDir, "identity.toml")
 	args := []string{
 		"--bind", fmt.Sprintf("127.0.0.1:%d", port),
@@ -143,6 +164,7 @@ func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer string) erro
 		"--log-level", "info",
 		"--scan", "balanced",
 		"--masque",
+		"--masque-sni", masqueSNI,
 	}
 	stage := "h2"
 	if cachedPeer != "" {
@@ -180,10 +202,11 @@ func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer string) erro
 	p.lastErr = nil
 	p.terminal = false
 	p.discoveredPeer = ""
+	p.masqueSNI = masqueSNI
 	p.socksPort = port
 	p.servingCh = make(chan struct{})
 	p.done = make(chan struct{})
-	logx.Info("quantum engine started stage=%s socks=127.0.0.1:%d", stage, port)
+	logx.Info("quantum engine started stage=%s socks=127.0.0.1:%d masque_sni=%s", stage, port, masqueSNI)
 
 	go p.pumpLogs(stdout)
 	return nil
@@ -369,6 +392,10 @@ func freePort() (int, error) {
 	return addr.Port, nil
 }
 
+// savePeer caches the working relay for the next run's fast reconnect:
+// the endpoint and the SNI this run dialed with, one per line. The app
+// rewrites the SNI from its relay list before the next connect, so a
+// scan-saved default is corrected to the relay's own SNI.
 func (p *Process) savePeer(peer string) {
 	if p.peerFile == "" {
 		return
@@ -376,5 +403,9 @@ func (p *Process) savePeer(peer string) {
 	if err := os.MkdirAll(filepath.Dir(p.peerFile), 0o700); err != nil {
 		return
 	}
-	_ = os.WriteFile(p.peerFile, []byte(peer), 0o600)
+	sni := p.masqueSNI
+	if sni == "" {
+		sni = DefaultMasqueSNI
+	}
+	_ = os.WriteFile(p.peerFile, []byte(peer+"\n"+sni+"\n"), 0o600)
 }

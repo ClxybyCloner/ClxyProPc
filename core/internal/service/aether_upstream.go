@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClxybyCloner/ClxyProPc/core/internal/aether"
 	"github.com/ClxybyCloner/ClxyProPc/core/internal/logx"
 	"github.com/ClxybyCloner/ClxyProPc/core/internal/tun"
 )
@@ -119,23 +120,28 @@ func (e *proxyEngine) setAetherErr(err error) {
 // fast reconnect to the cached peer, then HTTP/2, then HTTP/3. A stage
 // that times out restages with the next scan; a stage whose process exits
 // (registration failure, bind error, crash) ends the scan — the same
-// binary would fail the same way again.
-func (e *proxyEngine) superviseAether(ctx context.Context, cachedPeer string) {
+// binary would fail the same way again. The quick stage dials the cached
+// relay with its own SNI (v1.5.47); the scan stages use the default SNI.
+func (e *proxyEngine) superviseAether(ctx context.Context, cachedPeer, cachedSNI string) {
 	proc := e.aether
 	type stage struct {
 		useH3  bool
 		peer   string
+		sni    string
 		budget time.Duration
 	}
-	stages := []stage{{budget: aetherH2Timeout}}
+	if cachedSNI == "" {
+		cachedSNI = aether.DefaultMasqueSNI
+	}
+	stages := []stage{{budget: aetherH2Timeout, sni: aether.DefaultMasqueSNI}}
 	if cachedPeer != "" {
 		stages = []stage{
-			{peer: cachedPeer, budget: aetherQuickTimeout},
-			{budget: aetherH2Timeout},
-			{useH3: true, budget: aetherH3Timeout},
+			{peer: cachedPeer, sni: cachedSNI, budget: aetherQuickTimeout},
+			{budget: aetherH2Timeout, sni: aether.DefaultMasqueSNI},
+			{useH3: true, budget: aetherH3Timeout, sni: aether.DefaultMasqueSNI},
 		}
 	} else {
-		stages = append(stages, stage{useH3: true, budget: aetherH3Timeout})
+		stages = append(stages, stage{useH3: true, budget: aetherH3Timeout, sni: aether.DefaultMasqueSNI})
 	}
 
 	for i, st := range stages {
@@ -144,7 +150,7 @@ func (e *proxyEngine) superviseAether(ctx context.Context, cachedPeer string) {
 			return
 		default:
 		}
-		if err := proc.Start(ctx, st.useH3, st.peer); err != nil {
+		if err := proc.Start(ctx, st.useH3, st.peer, st.sni); err != nil {
 			e.setAetherErr(err)
 			return
 		}
@@ -187,17 +193,28 @@ func (e *proxyEngine) superviseAether(ctx context.Context, cachedPeer string) {
 	}
 }
 
-// readCachedPeer reads the working relay the last run found ("" if none).
-func readCachedPeer(path string) string {
+// readCachedPeer reads the working relay the last run found: the
+// endpoint and the SNI it dialed with ("", default SNI) when there is
+// none. The file holds `endpoint` on line 1 and the SNI on line 2
+// (v1.5.47); a one-line file from an older version still reads, with
+// the SNI defaulting.
+func readCachedPeer(path string) (string, string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		return "", aether.DefaultMasqueSNI
 	}
-	peer := strings.TrimSpace(string(raw))
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	peer := strings.TrimSpace(lines[0])
 	if _, _, err := net.SplitHostPort(peer); err != nil {
-		return ""
+		return "", aether.DefaultMasqueSNI
 	}
-	return peer
+	sni := aether.DefaultMasqueSNI
+	if len(lines) > 1 {
+		if s := strings.TrimSpace(lines[1]); s != "" {
+			sni = s
+		}
+	}
+	return peer, sni
 }
 
 // aetherPeerFile is where the working relay is cached, next to the

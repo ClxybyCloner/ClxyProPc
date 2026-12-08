@@ -70,7 +70,7 @@ func fakeExe(t *testing.T, dir, mode string) {
 func TestStartMissingExe(t *testing.T) {
 	dir := t.TempDir()
 	p := NewProcess(dir, "")
-	if err := p.Start(context.Background(), false, ""); err != ErrMissing {
+	if err := p.Start(context.Background(), false, "", ""); err != ErrMissing {
 		t.Fatalf("Start with no binary: got %v, want ErrMissing", err)
 	}
 	if p.IsServing() {
@@ -83,7 +83,7 @@ func TestStartServingAndPeer(t *testing.T) {
 	fakeExe(t, dir, "serving")
 	peerFile := filepath.Join(dir, "aether-peer.txt")
 	p := NewProcess(dir, peerFile)
-	if err := p.Start(context.Background(), false, ""); err != nil {
+	if err := p.Start(context.Background(), false, "", ""); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer p.Stop()
@@ -104,19 +104,20 @@ func TestStartServingAndPeer(t *testing.T) {
 	if got := p.DiscoveredPeer(); got != "203.0.113.7:443" {
 		t.Fatalf("DiscoveredPeer = %q, want 203.0.113.7:443", got)
 	}
-	// The peer is cached for the next run's fast reconnect. Poll the
-	// file: the pump writes it from its own goroutine, and a read
+	// The peer is cached for the next run's fast reconnect, with the
+	// SNI this run dialed with (a scan stage uses the default). Poll
+	// the file: the pump writes it from its own goroutine, and a read
 	// racing the write sees an empty file.
 	raw := []byte(nil)
 	fileDeadline := time.Now().Add(2 * time.Second)
 	for {
 		var err error
 		raw, err = os.ReadFile(peerFile)
-		if err == nil && strings.TrimSpace(string(raw)) == "203.0.113.7:443" {
+		if err == nil && strings.TrimSpace(string(raw)) == "203.0.113.7:443\nchatgpt.com" {
 			break
 		}
 		if time.Now().After(fileDeadline) {
-			t.Fatalf("peer file = %q, want 203.0.113.7:443", raw)
+			t.Fatalf("peer file = %q, want 203.0.113.7:443 + default SNI", raw)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -125,11 +126,43 @@ func TestStartServingAndPeer(t *testing.T) {
 	}
 }
 
+func TestStartQuickSNI(t *testing.T) {
+	dir := t.TempDir()
+	fakeExe(t, dir, "serving")
+	peerFile := filepath.Join(dir, "aether-peer.txt")
+	p := NewProcess(dir, peerFile)
+	// Fast reconnect to a cached relay: it dials with that relay's own
+	// SNI, and the saved peer file keeps the SNI for the next run.
+	if err := p.Start(context.Background(), false, "203.0.113.7:443", "chess.com"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Stop()
+	if err := p.WaitServing(5 * time.Second); err != nil {
+		t.Fatalf("WaitServing: %v", err)
+	}
+	if got := p.Stage(); got != "quick" {
+		t.Fatalf("Stage = %q, want quick", got)
+	}
+	raw := []byte(nil)
+	fileDeadline := time.Now().Add(2 * time.Second)
+	for {
+		var err error
+		raw, err = os.ReadFile(peerFile)
+		if err == nil && strings.TrimSpace(string(raw)) == "203.0.113.7:443\nchess.com" {
+			break
+		}
+		if time.Now().After(fileDeadline) {
+			t.Fatalf("peer file = %q, want 203.0.113.7:443 + chess.com", raw)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestExitFailsFast(t *testing.T) {
 	dir := t.TempDir()
 	fakeExe(t, dir, "exiting")
 	p := NewProcess(dir, "")
-	if err := p.Start(context.Background(), false, ""); err != nil {
+	if err := p.Start(context.Background(), false, "", ""); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer p.Stop()
@@ -153,7 +186,7 @@ func TestWaitServingTimeout(t *testing.T) {
 	dir := t.TempDir()
 	fakeExe(t, dir, "silent")
 	p := NewProcess(dir, "")
-	if err := p.Start(context.Background(), false, ""); err != nil {
+	if err := p.Start(context.Background(), false, "", ""); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer p.Stop()

@@ -147,7 +147,8 @@ func (d *Daemon) startEngine() (*proxyEngine, error) {
 		routed = proxy.NewRoutedOpener(&aetherUpstream{engine: engine})
 		routed.SetRouter(d.currentRouter())
 		engine.routed = routed
-		go engine.superviseAether(ctx, readCachedPeer(aetherPeerFile(d.paths.Dir)))
+		peer, sni := readCachedPeer(aetherPeerFile(d.paths.Dir))
+		go engine.superviseAether(ctx, peer, sni)
 	} else {
 		routed = proxy.NewRoutedOpener(&engineUpstream{d: d, engine: engine})
 		routed.SetRouter(d.currentRouter())

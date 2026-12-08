@@ -9,6 +9,10 @@ class DisplayServer {
   final String countryName;
   int pingMs;
 
+  /// The MASQUE SNI for a Quantum relay (v1.5.47): '' for Hyper servers,
+  /// which have none.
+  final String sni;
+
   DisplayServer({
     required this.key,
     required this.flagCode,
@@ -16,6 +20,7 @@ class DisplayServer {
     required this.city,
     required this.countryName,
     this.pingMs = -1,
+    this.sni = '',
   });
 
   factory DisplayServer.fromOption(String key, String label, {int pingMs = -1}) {

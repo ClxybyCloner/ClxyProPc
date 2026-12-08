@@ -999,6 +999,12 @@ class AppState extends ChangeNotifier {
         if (cached != peer) {
           addLog('VPN', 'Quantum relay cached: $cached');
         }
+        // The cached file may predate the per-relay SNI (one line) or
+        // hold the scan's default: rewrite it with this relay's own
+        // SNI from the list before the core reads it.
+        try {
+          await _writeQuantumPeer(file, cached);
+        } catch (_) {}
         return;
       }
       peer = '';
@@ -1028,7 +1034,7 @@ class AppState extends ChangeNotifier {
     }
     if (peer.isEmpty) return;
     try {
-      await file.writeAsString(peer);
+      await _writeQuantumPeer(file, peer);
       addLog('VPN', 'Quantum relay pinned: $peer');
     } catch (e) {
       addLog('Warn', 'Could not pin Quantum relay: $e');
@@ -1036,12 +1042,16 @@ class AppState extends ChangeNotifier {
   }
 
   /// The relay the core saved after its last serve (aether-peer.txt),
-  /// or '' when there is none or it is not a valid endpoint.
+  /// or '' when there is none or it is not a valid endpoint. The file
+  /// holds `endpoint` on line 1 and the SNI on line 2 (v1.5.47); a
+  /// one-line file from an older version still reads as the endpoint,
+  /// with the SNI defaulting at write time.
   Future<String> _readCachedQuantumPeer(File file) async {
     try {
       final raw = (await file.readAsString()).trim();
-      if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$').hasMatch(raw)) {
-        return raw;
+      final first = raw.split('\n').first.trim();
+      if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$').hasMatch(first)) {
+        return first;
       }
     } catch (_) {}
     return '';
@@ -1057,8 +1067,35 @@ class AppState extends ChangeNotifier {
                 title: r.name,
                 city: r.endpoint,
                 countryName: r.name,
+                sni: r.sni,
               ))
           .toList();
+
+  /// The MASQUE SNI for a relay endpoint (v1.5.47): the relay list's own
+  /// SNI, else the default chatgpt.com. The panel (V2.9.48) serves one
+  /// SNI per relay — the Dec 7 finding was that aether's default SNI
+  /// validates the tunnel but carries no traffic on the rotated configs.
+  String _sniForQuantumRelay(String endpoint) {
+    for (final s in servers) {
+      if (s.key == endpoint && s.sni.isNotEmpty) return s.sni;
+    }
+    for (final r in cachedQuantumRelays()) {
+      if (r.endpoint == endpoint) return r.sni;
+    }
+    return 'chatgpt.com';
+  }
+
+  /// Writes the peer file as `endpoint` + `sni` (two lines, v1.5.47):
+  /// the core passes the SNI to aether as --masque-sni. Returns true
+  /// when the file changed, false when it already held this pair.
+  Future<bool> _writeQuantumPeer(File file, String peer) async {
+    final content = '$peer\n${_sniForQuantumRelay(peer)}\n';
+    if (await file.exists() && await file.readAsString() == content) {
+      return false;
+    }
+    await file.writeAsString(content);
+    return true;
+  }
 
   /// Panel check at Quantum connect (3 s): a fresh list replaces the
   /// Servers list so this connect's auto-pin pings the new relays.

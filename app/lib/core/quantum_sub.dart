@@ -3,15 +3,23 @@ import 'dart:io';
 
 import 'prefs.dart';
 
-/// A MASQUE relay from the Quantum subscription: a display name and the
-/// endpoint aether's `--peer` takes (host:port). The sub's WARP keys are
-/// never used — aether dials with its own identity; only the relay
-/// address comes from the sub.
+/// A MASQUE relay from the Quantum subscription: a display name, the
+/// endpoint aether's `--peer` takes (host:port), and the SNI aether's
+/// `--masque-sni` takes for that relay (v1.5.47, Android v1.5.47). The
+/// sub's WARP keys are never used — aether dials with its own identity;
+/// only the relay address and its SNI come from the sub. The SNI is
+/// per-relay since 2026-12-07: the sub rotated to a separate SNI per
+/// relay, and aether's default SNI validates the tunnel but carries no
+/// traffic on those configs (proven by a controlled test on the
+/// 162.159.198.200:443 edge: v2rayNG with SNI chatgpt.com serves, the
+/// app with aether's default SNI does not).
 class QuantumRelay {
   final String name;
   final String endpoint;
+  final String sni;
 
-  const QuantumRelay({required this.name, required this.endpoint});
+  const QuantumRelay(
+      {required this.name, required this.endpoint, this.sni = 'chatgpt.com'});
 }
 
 /// What the panel answers: `changed:false` carries no relay list.
@@ -33,21 +41,46 @@ class PanelResponse {
 const String quantumPanelUrl =
     'https://hesabchi.ashkanfadaeii.workers.dev/api/quantum/sub';
 
-/// The 10 relays from the live Godfather sub (verified 2026-12-07), with
-/// the renamed remarks. The last two entries are the sub's own
+/// The 10 relays from the live Godfather sub (verified 2026-12-08,
+/// panel V2.9.48, version 13), with the renamed remarks and each
+/// relay's own SNI. The last two entries are the sub's own
 /// branding/countdown lines, kept as-is (same pass-through rule as
 /// before); the numbered ones are renamed to ClXY 1..8.
 const List<QuantumRelay> bundledQuantumRelays = [
-  QuantumRelay(name: 'ClXY 1', endpoint: '162.159.198.200:443'),
-  QuantumRelay(name: 'ClXY 2', endpoint: '162.159.198.237:443'),
-  QuantumRelay(name: 'ClXY 3', endpoint: '162.159.198.55:443'),
-  QuantumRelay(name: 'ClXY 4', endpoint: '162.159.198.26:443'),
-  QuantumRelay(name: 'ClXY 5', endpoint: '162.159.198.113:443'),
-  QuantumRelay(name: 'ClXY 6', endpoint: '162.159.198.2:8095'),
-  QuantumRelay(name: 'ClXY 7', endpoint: '162.159.199.2:8095'),
-  QuantumRelay(name: 'ClXY 8', endpoint: '162.159.198.2:443'),
-  QuantumRelay(name: 'Powered by Cloner', endpoint: '162.159.198.2:8443'),
-  QuantumRelay(name: '⏳ 30 روز مانده', endpoint: '162.159.199.2:8443'),
+  QuantumRelay(
+      name: 'ClXY 1', endpoint: '162.159.198.200:443', sni: 'chatgpt.com'),
+  QuantumRelay(
+      name: 'ClXY 2',
+      endpoint: '162.159.198.237:443',
+      sni: 'www.chatgpt.com'),
+  QuantumRelay(
+      name: 'ClXY 3',
+      endpoint: '162.159.198.55:443',
+      sni: 'chat.openai.com'),
+  QuantumRelay(
+      name: 'ClXY 4',
+      endpoint: '162.159.198.26:443',
+      sni: 'ws.chatgpt.com'),
+  QuantumRelay(
+      name: 'ClXY 5',
+      endpoint: '162.159.198.113:443',
+      sni: 'android.chat.openai.com'),
+  QuantumRelay(
+      name: 'ClXY 6',
+      endpoint: '162.159.198.2:8095',
+      sni: 'tcr9i.chat.openai.com'),
+  QuantumRelay(
+      name: 'ClXY 7', endpoint: '162.159.199.2:8095', sni: 'chess.com'),
+  QuantumRelay(
+      name: 'ClXY 8', endpoint: '162.159.198.2:443', sni: 'openai.com'),
+  QuantumRelay(
+      name: 'Powered by Cloner',
+      endpoint: '162.159.198.2:8443',
+      sni: 'chatgpt.com'),
+  QuantumRelay(
+      name: '⏳ 30 روز مانده',
+      endpoint: '162.159.199.2:8443',
+      sni: 'www.chatgpt.com'),
 ];
 
 /// Re-remarks relay names for display: the sub's remarks carry their
@@ -131,12 +164,13 @@ Future<List<QuantumRelay>> fetchQuantumRelays() async {
   return cachedQuantumRelays();
 }
 
-/// The panel's answer: `{"ok":true,"changed":bool,"version":12|"<hex>",
-/// "relays":[{"endpoint":"1.2.3.4:443","name":"ClXY 1"}]}`. Returns null
-/// on `ok:false` or a malformed body. Relay endpoints are validated
-/// (splitEndpoint) and deduped, first name wins, panel order kept.
-/// The version arrives as a JSON number (12) or a string — both are
-/// stored as a string and sent back as `?version=`.
+/// The panel's answer: `{"ok":true,"changed":bool,"version":13|"<hex>",
+/// "relays":[{"endpoint":"1.2.3.4:443","name":"ClXY 1","sni":"chatgpt.com"}]}`.
+/// Returns null on `ok:false` or a malformed body. Relay endpoints are validated
+/// (splitEndpoint) and deduped, first name and first SNI win, panel order kept.
+/// The version arrives as a JSON number (13) or a string — both are
+/// stored as a string and sent back as `?version=`. The `sni` is optional:
+/// a relay without one dials with the default chatgpt.com (Android's rule).
 PanelResponse? parsePanelResponse(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
@@ -164,17 +198,20 @@ PanelResponse? parsePanelResponse(String raw) {
 List<QuantumRelay>? parsePanelRelays(Object? array) {
   if (array == null) return null;
   if (array is! List) return null;
-  final seen = <String, String>{};
+  final seen = <String, ({String name, String sni})>{};
   for (final item in array) {
     if (item is! Map<String, dynamic>) continue;
     final endpoint = (item['endpoint']?.toString() ?? '').trim();
     if (splitEndpoint(endpoint) == null) continue;
     var name = (item['name']?.toString() ?? '').trim();
     if (name.isEmpty) name = endpoint;
-    seen.putIfAbsent(endpoint, () => name);
+    var sni = (item['sni']?.toString() ?? '').trim();
+    if (sni.isEmpty) sni = 'chatgpt.com';
+    seen.putIfAbsent(endpoint, () => (name: name, sni: sni));
   }
   return seen.entries
-      .map((e) => QuantumRelay(endpoint: e.key, name: e.value))
+      .map((e) =>
+          QuantumRelay(endpoint: e.key, name: e.value.name, sni: e.value.sni))
       .toList();
 }
 

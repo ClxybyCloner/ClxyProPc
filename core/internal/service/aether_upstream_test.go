@@ -136,16 +136,20 @@ func TestDialThroughSocks(t *testing.T) {
 func TestReadCachedPeer(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "aether-peer.txt")
-	if got := readCachedPeer(path); got != "" {
-		t.Fatalf("missing file: got %q, want empty", got)
+	if peer, sni := readCachedPeer(path); peer != "" || sni != aether.DefaultMasqueSNI {
+		t.Fatalf("missing file: got %q/%q, want empty/default SNI", peer, sni)
 	}
 	os.WriteFile(path, []byte("not a peer"), 0o600)
-	if got := readCachedPeer(path); got != "" {
-		t.Fatalf("garbage file: got %q, want empty", got)
+	if peer, sni := readCachedPeer(path); peer != "" || sni != aether.DefaultMasqueSNI {
+		t.Fatalf("garbage file: got %q/%q, want empty/default SNI", peer, sni)
 	}
 	os.WriteFile(path, []byte("203.0.113.7:443\n"), 0o600)
-	if got := readCachedPeer(path); got != "203.0.113.7:443" {
-		t.Fatalf("got %q, want 203.0.113.7:443", got)
+	if peer, sni := readCachedPeer(path); peer != "203.0.113.7:443" || sni != aether.DefaultMasqueSNI {
+		t.Fatalf("one-line file: got %q/%q, want 203.0.113.7:443/default SNI", peer, sni)
+	}
+	os.WriteFile(path, []byte("203.0.113.7:443\nchess.com\n"), 0o600)
+	if peer, sni := readCachedPeer(path); peer != "203.0.113.7:443" || sni != "chess.com" {
+		t.Fatalf("two-line file: got %q/%q, want 203.0.113.7:443/chess.com", peer, sni)
 	}
 }
 
@@ -208,7 +212,7 @@ func TestSuperviseAetherServing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer e.aether.Stop()
-	go e.superviseAether(ctx, "")
+	go e.superviseAether(ctx, "", "")
 	if err := e.aetherWait(10 * time.Second); err != nil {
 		t.Fatalf("aetherWait: %v", err)
 	}
@@ -224,7 +228,7 @@ func TestSuperviseAetherExitIsTerminal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer e.aether.Stop()
-	go e.superviseAether(ctx, "")
+	go e.superviseAether(ctx, "", "")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if st := e.aetherStatus(); st != nil && st.State == "error" {
@@ -252,7 +256,7 @@ func TestSuperviseAetherTimeoutRestages(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer e.aether.Stop()
-	go e.superviseAether(ctx, "")
+	go e.superviseAether(ctx, "", "")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if st := e.aetherStatus(); st != nil && st.State == "error" {

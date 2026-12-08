@@ -25,6 +25,7 @@ func main() {
 	flag.Bool("h3", false, "HTTP/3 (ignored)")
 	flag.Bool("quick-reconnect", false, "fast reconnect (ignored)")
 	flag.String("peer", "", "cached peer (ignored)")
+	flag.String("masque-sni", "", "MASQUE SNI (ignored)")
 	flag.Parse()
 
 	switch os.Getenv("FAKE_AETHER_MODE") {
