@@ -117,7 +117,7 @@ Get-FileHash ClxyPro-1.5.47-Windows-x64.zip -Algorithm SHA256
 Compare the output with this expected hash:
 
 ```text
-678a4d58b91633a4dad890676a586d3a008ac272e12b84039647aaf8115e274b  ClxyPro-1.5.46-Windows-x64.zip
+f7a6ece6c5dddd39c80aac253e22423c6ec6b553b11f5ef7c11d25947150d2bd  ClxyPro-1.5.47-Windows-x64.zip
 ```
 
 If they match, the file is exactly what we published.
