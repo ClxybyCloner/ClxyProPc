@@ -167,6 +167,10 @@ func (b *fxaResponseBody) Close() error {
 // receives the number of completed challenge solves. A nil response and
 // error leave the original challenge path available.
 func fxaDoWith406Fallback(ctx context.Context, newRequest func() (*http.Request, error), on406 func(context.Context, int) (*http.Response, error)) (response *http.Response, err error) {
+	return fxaDoWith406FallbackDo(ctx, controlplane.Do, newRequest, on406)
+}
+
+func fxaDoWith406FallbackDo(ctx context.Context, do func(*http.Request) (*http.Response, error), newRequest func() (*http.Request, error), on406 func(context.Context, int) (*http.Response, error)) (response *http.Response, err error) {
 	requestCtx := ctx
 	var cancel context.CancelFunc
 	if timeout, ok := ctx.Value(requestTimeoutKey{}).(time.Duration); ok {
@@ -189,7 +193,7 @@ func fxaDoWith406Fallback(ctx context.Context, newRequest func() (*http.Request,
 		if err != nil {
 			return nil, err
 		}
-		resp, err := controlplane.Do(req.WithContext(requestCtx))
+		resp, err := do(req.WithContext(requestCtx))
 		if err != nil {
 			if solved > 0 {
 				logx.Warn("FxA API retry ended without an HTTP response method=%s host=%s path=%s solves=%d", req.Method, req.URL.Hostname(), req.URL.Path, solved)
@@ -515,6 +519,10 @@ func tryOAuthTokenHTTP2(ctx context.Context, newRequest func(context.Context) (*
 }
 
 func fxaRefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, error) {
+	return fxaRefreshTokenDo(ctx, refreshToken, controlplane.Do)
+}
+
+func fxaRefreshTokenDo(ctx context.Context, refreshToken string, do func(*http.Request) (*http.Response, error)) (*TokenResponse, error) {
 	body := map[string]interface{}{
 		"client_id":     firefoxClientID,
 		"grant_type":    "refresh_token",
@@ -530,7 +538,7 @@ func fxaRefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, 
 		}
 		return req, nil
 	}
-	resp, err := fxaDoWith406Fallback(ctx, func() (*http.Request, error) {
+	resp, err := fxaDoWith406FallbackDo(ctx, do, func() (*http.Request, error) {
 		return newRequest(fxaAuthServer + "/oauth/token")
 	}, func(ctx context.Context, solved int) (*http.Response, error) {
 		if solved != 0 {
@@ -540,7 +548,7 @@ func fxaRefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, 
 		if err != nil {
 			return nil, err
 		}
-		return refreshAtOAuthEndpoint(req.WithContext(ctx))
+		return refreshAtOAuthEndpointDo(req.WithContext(ctx), do)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("refresh request: %w", err)
@@ -568,8 +576,8 @@ func fxaRefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, 
 
 // Both Mozilla token endpoints use the same refresh-token store. The
 // OAuth endpoint cannot exchange the Hawk session credential used at sign-in.
-func refreshAtOAuthEndpoint(req *http.Request) (*http.Response, error) {
-	resp, err := controlplane.Do(req)
+func refreshAtOAuthEndpointDo(req *http.Request, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	resp, err := do(req)
 	if err != nil {
 		return nil, nil
 	}
@@ -610,4 +618,13 @@ func OAuthTokenDirect(ctx context.Context, sessionToken string) (*TokenResponse,
 
 func RefreshToken(ctx context.Context, refreshToken string) (*TokenResponse, error) {
 	return fxaRefreshToken(ctx, refreshToken)
+}
+
+// RefreshTokenVia refreshes over transport instead of the shared control
+// plane route (a tunnel through the live upstream session, for when the
+// direct route fails while that session serves).
+func RefreshTokenVia(ctx context.Context, refreshToken string, transport http.RoundTripper) (*TokenResponse, error) {
+	return fxaRefreshTokenDo(ctx, refreshToken, func(req *http.Request) (*http.Response, error) {
+		return controlplane.DoVia(req, transport)
+	})
 }

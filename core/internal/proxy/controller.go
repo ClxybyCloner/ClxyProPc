@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ClxybyCloner/ClxyProPc/core/internal/controlplane"
 	"github.com/ClxybyCloner/ClxyProPc/core/internal/guardian"
 	"github.com/ClxybyCloner/ClxyProPc/core/internal/logx"
 )
@@ -80,6 +82,10 @@ type Controller struct {
 	sessionFactory func(token string) (proxySession, error)
 	refreshSession func() error
 	accounts       *AccountPool
+	// viaTransport carries Guardian and OAuth requests through the live
+	// upstream session as a fallback (fetchProxyPassCtx,
+	// refreshRuntimeAuth); NewController sets it, tests may replace it.
+	viaTransport http.RoundTripper
 	// udp holds the connections that carry UDP (udp.go), opened when a client
 	// first sends some.
 	udp udpUpstream
@@ -193,6 +199,10 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 			server:    server.Addr,
 		},
 	}
+	controller.viaTransport = controlplane.TransportWithDialer(controller.sessionDial)
+	if controller.accounts != nil {
+		controller.accounts.viaTransport = controller.viaTransport
+	}
 	controller.sessionFactory = func(token string) (proxySession, error) {
 		controller.mu.Lock()
 		target := controller.proxyURL
@@ -209,6 +219,46 @@ func (c *Controller) OpenTunnel(authority string) (net.Conn, error) {
 
 func (c *Controller) OpenTunnelForClient(authority, clientKey string) (net.Conn, error) {
 	return c.openTunnel(authority, clientKey)
+}
+
+// sessionDial opens a connection to address through the current session,
+// without openTunnel's rebuilds: a renewal holds renewMu, and a rebuild
+// would wait for it. acquireSession only hands out a session whose pass
+// is unexpired, which is when a renewal can ride it.
+func (c *Controller) sessionDial(ctx context.Context, network, address string) (net.Conn, error) {
+	_, session, release, err := c.acquireSession()
+	if err != nil {
+		return nil, err
+	}
+	if !isSessionAlive(session) {
+		release()
+		return nil, errProxySessionUnhealthy
+	}
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	opened := make(chan result, 1)
+	go func() {
+		conn, err := session.OpenTunnel(address)
+		opened <- result{conn, err}
+	}()
+	select {
+	case r := <-opened:
+		if r.err != nil {
+			release()
+			return nil, r.err
+		}
+		return &managedTunnelConn{Conn: r.conn, release: release, traffic: c.noteTraffic}, nil
+	case <-ctx.Done():
+		go func() {
+			if r := <-opened; r.conn != nil {
+				r.conn.Close()
+			}
+			release()
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func (c *Controller) openTunnel(authority, clientKey string) (net.Conn, error) {

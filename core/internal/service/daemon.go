@@ -920,7 +920,7 @@ func (d *Daemon) refreshAccountUsage(id string, manual bool) error {
 	if err != nil {
 		return err
 	}
-	if auth, err = proxy.FreshRuntimeAuth(ctx, auth); err != nil {
+	if auth, err = proxy.FreshRuntimeAuth(ctx, auth, nil); err != nil {
 		return err
 	}
 	fetchUsage := guardian.FetchProxyUsage

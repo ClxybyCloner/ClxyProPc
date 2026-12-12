@@ -48,7 +48,7 @@ func TestFetchProxyPassRetriesTransientGuardianFailure(t *testing.T) {
 		return coreResponse(r, http.StatusOK, `{"token":"`+pass+`"}`, nil), nil
 	})
 
-	got, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access")
+	got, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access", nil)
 	if err != nil || got.RawToken != pass || calls.Load() != 3 {
 		t.Fatalf("expected success on the third attempt, got calls=%d err=%v", calls.Load(), err)
 	}
@@ -63,7 +63,7 @@ func TestFetchProxyPassDoesNotRetryRegionRefusalBeyondTheDoubledPath(t *testing.
 		return coreResponse(r, http.StatusUnavailableForLegalReasons, "region", nil), nil
 	})
 
-	_, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access")
+	_, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access", nil)
 	if !errors.Is(err, guardian.ErrRegionUnavailable) || calls.Load() != 2 {
 		t.Fatalf("expected two region refusals (original and doubled path), got calls=%d err=%v", calls.Load(), err)
 	}
@@ -115,5 +115,117 @@ func TestAcquireUsablePassRefusesExhaustedQuota(t *testing.T) {
 	_, _, err := controller.acquireUsablePass(context.Background())
 	if !errors.Is(err, guardian.ErrQuotaExceeded) || !strings.Contains(err.Error(), "2026-11-01") {
 		t.Fatalf("expected a quota error naming the reset time, got %v", err)
+	}
+}
+
+// shortenGuardianBudget keeps the direct retry loop of a test fast; the
+// caller must not run in parallel with other fetch tests.
+func shortenGuardianBudget(t *testing.T) {
+	t.Helper()
+	previous := guardianRetryBudget
+	guardianRetryBudget = 50 * time.Millisecond
+	t.Cleanup(func() { guardianRetryBudget = previous })
+}
+
+func TestFetchProxyPassFallsBackThroughSession(t *testing.T) {
+	shortenGuardianBudget(t)
+	pass := coreFixtureJWT(10 * time.Minute)
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("dial timeout")
+	})
+	var viaCalls atomic.Int32
+	via := auditRoundTripper(func(r *http.Request) (*http.Response, error) {
+		viaCalls.Add(1)
+		return coreResponse(r, http.StatusOK, `{"token":"`+pass+`"}`, nil), nil
+	})
+
+	got, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access", via)
+	if err != nil || got.RawToken != pass || viaCalls.Load() != 1 {
+		t.Fatalf("expected the pass through the session fallback, got viaCalls=%d err=%v", viaCalls.Load(), err)
+	}
+}
+
+func TestFetchProxyPassViaFailureKeepsDirectError(t *testing.T) {
+	shortenGuardianBudget(t)
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		return coreResponse(r, http.StatusServiceUnavailable, "busy", nil), nil
+	})
+	var viaCalls atomic.Int32
+	via := auditRoundTripper(func(r *http.Request) (*http.Response, error) {
+		viaCalls.Add(1)
+		return nil, errors.New("session tunnel refused")
+	})
+
+	_, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access", via)
+	if !errors.Is(err, guardian.ErrServer) || viaCalls.Load() != 1 {
+		t.Fatalf("expected the direct 503 error after one via attempt, got viaCalls=%d err=%v", viaCalls.Load(), err)
+	}
+}
+
+func TestFetchProxyPassNoFallbackOnRegionRefusal(t *testing.T) {
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		return coreResponse(r, http.StatusUnavailableForLegalReasons, "region", nil), nil
+	})
+	var viaCalls atomic.Int32
+	via := auditRoundTripper(func(r *http.Request) (*http.Response, error) {
+		viaCalls.Add(1)
+		return coreResponse(r, http.StatusOK, `{"token":"x"}`, nil), nil
+	})
+
+	_, err := fetchProxyPassCtx(context.Background(), "https://guardian.invalid", "access", via)
+	if !errors.Is(err, guardian.ErrRegionUnavailable) || viaCalls.Load() != 0 {
+		t.Fatalf("expected no session fallback on a region refusal, got viaCalls=%d err=%v", viaCalls.Load(), err)
+	}
+}
+
+func TestRenewalRidesSessionWhenDirectRouteFails(t *testing.T) {
+	shortenGuardianBudget(t)
+	pass := coreFixtureJWT(10 * time.Minute)
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("dial timeout")
+	})
+	session := &fakeProxySession{}
+	controller := &Controller{
+		guardian: "https://guardian.invalid",
+		auth:     &runtimeAuth{Token: &fxa.TokenResponse{AccessToken: "access", RefreshToken: "refresh", ExpiresIn: 3600}, ObtainedAt: time.Now()},
+		current: &managedSession{
+			session:   session,
+			rawToken:  "old-token",
+			expiresAt: time.Now().Add(2 * time.Minute),
+			accepting: true,
+		},
+		viaTransport: auditRoundTripper(func(r *http.Request) (*http.Response, error) {
+			return coreResponse(r, http.StatusOK, `{"token":"`+pass+`"}`, nil), nil
+		}),
+	}
+
+	if err := controller.renewLocked(context.Background()); err != nil {
+		t.Fatalf("renewal through the session failed: %v", err)
+	}
+	if session.currentToken() != pass {
+		t.Fatalf("session token = %q, want the renewed pass", session.currentToken())
+	}
+	controller.mu.Lock()
+	expiresAt := controller.current.expiresAt
+	controller.mu.Unlock()
+	if time.Until(expiresAt) < 9*time.Minute {
+		t.Fatalf("session expiry %v was not extended by the renewed pass", expiresAt)
+	}
+}
+
+func TestOAuthRefreshFallsBackThroughSession(t *testing.T) {
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("dial timeout")
+	})
+	var viaCalls atomic.Int32
+	via := auditRoundTripper(func(r *http.Request) (*http.Response, error) {
+		viaCalls.Add(1)
+		return coreResponse(r, http.StatusOK, `{"access_token":"fresh","refresh_token":"refresh","expires_in":3600,"token_type":"bearer"}`, nil), nil
+	})
+	auth := &runtimeAuth{Token: &fxa.TokenResponse{AccessToken: "stale", RefreshToken: "refresh", ExpiresIn: 3600}, ObtainedAt: time.Now().Add(-2 * time.Hour)}
+
+	refreshed, err := refreshRuntimeAuth(context.Background(), auth, via)
+	if err != nil || refreshed.Token.AccessToken != "fresh" || viaCalls.Load() != 1 {
+		t.Fatalf("expected the refresh through the session fallback, got viaCalls=%d err=%v", viaCalls.Load(), err)
 	}
 }

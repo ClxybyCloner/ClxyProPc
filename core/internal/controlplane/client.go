@@ -193,6 +193,24 @@ func Do(req *http.Request) (*http.Response, error) {
 	return client.Do(req)
 }
 
+// DoVia sends req with the shared client's jar and timeout over transport
+// instead of the configured one.
+func DoVia(req *http.Request, transport http.RoundTripper) (*http.Response, error) {
+	c := *client
+	c.Transport = transport
+	return c.Do(req)
+}
+
+// TransportWithDialer is the default transport with its connections opened
+// by dial (a tunnel through the upstream session): TLS still starts with
+// Firefox's hello, and the proxy at the tunnel's end resolves the names.
+func TransportWithDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *http.Transport {
+	t := defaultTransport.Clone()
+	t.DialContext = dial
+	t.DialTLSContext = firefoxTLS(dial, handshakeTimeout)
+	return t
+}
+
 // SetCookies stores cookies for u in the shared client's cookie jar.
 func SetCookies(u *url.URL, cookies []*http.Cookie) {
 	client.Jar.SetCookies(u, cookies)

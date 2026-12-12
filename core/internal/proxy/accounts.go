@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,10 @@ const unavailableAccountRetry = 15 * time.Minute
 type AccountPool struct {
 	store *accounts.Store
 	mgr   *accounts.Manager
+
+	// viaTransport, when set by the controller, carries Guardian and
+	// OAuth requests through the live upstream session as a fallback.
+	viaTransport http.RoundTripper
 
 	mu    sync.Mutex
 	auths map[string]*runtimeAuth
@@ -169,14 +174,14 @@ func (p *AccountPool) passFor(ctx context.Context, endpoint string, acc accounts
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: loading credentials: %w", fxa.ErrReauthRequired, err)
 	}
-	auth, err = FreshRuntimeAuth(ctx, auth)
+	auth, err = FreshRuntimeAuth(ctx, auth, p.viaTransport)
 	if err != nil {
 		return nil, nil, err
 	}
-	pass, err := fetchProxyPassCtx(ctx, endpoint, auth.Token.AccessToken)
+	pass, err := fetchProxyPassCtx(ctx, endpoint, auth.Token.AccessToken, p.viaTransport)
 	if errors.Is(err, guardian.ErrTokenInvalid) {
 		previous := auth
-		auth, pass, err = recoverGuardianRejection(ctx, endpoint, auth, err, nil)
+		auth, pass, err = recoverGuardianRejection(ctx, endpoint, auth, err, nil, p.viaTransport)
 		if auth != previous && errors.Is(err, guardian.ErrTokenInvalid) && !errors.Is(err, guardian.ErrNotEntitled) {
 			return nil, nil, fmt.Errorf("%w: %w", fxa.ErrReauthRequired, err)
 		}

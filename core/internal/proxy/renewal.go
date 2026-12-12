@@ -611,9 +611,9 @@ func (c *Controller) acquireUsablePass(ctx context.Context) (*runtimeAuth, *guar
 		c.auth = refreshed
 		c.mu.Unlock()
 	}
-	pass, err := fetchProxyPassCtx(ctx, c.guardian, auth.Token.AccessToken)
+	pass, err := fetchProxyPassCtx(ctx, c.guardian, auth.Token.AccessToken, c.viaTransport)
 	if errors.Is(err, guardian.ErrTokenInvalid) {
-		auth, pass, err = recoverGuardianRejection(ctx, c.guardian, auth, err, setAuth)
+		auth, pass, err = recoverGuardianRejection(ctx, c.guardian, auth, err, setAuth, c.viaTransport)
 	}
 	if err != nil {
 		c.setUsage(guardian.UsageFromError(err))
@@ -763,7 +763,7 @@ func (c *Controller) ensureOAuthToken(ctx context.Context) (*runtimeAuth, error)
 	}
 
 	logx.Info("refreshing OAuth token")
-	refreshed, err := refreshRuntimeAuth(ctx, auth)
+	refreshed, err := refreshRuntimeAuth(ctx, auth, c.viaTransport)
 	if err != nil {
 		return nil, err
 	}

@@ -49,6 +49,19 @@ func guardianURL(endpoint, path string) string {
 }
 
 func fetchProxyPass(ctx context.Context, endpoint, accessToken string) (*ProxyPassInfo, error) {
+	return fetchProxyPassDo(ctx, endpoint, accessToken, do)
+}
+
+// FetchProxyPassVia fetches a proxy pass over transport instead of the
+// shared control plane route (a tunnel through the live upstream session,
+// for when the direct route to Guardian fails while that session serves).
+func FetchProxyPassVia(ctx context.Context, endpoint, accessToken string, transport http.RoundTripper) (*ProxyPassInfo, error) {
+	return fetchProxyPassDo(ctx, endpoint, accessToken, func(req *http.Request) (*http.Response, error) {
+		return controlplane.DoVia(req, transport)
+	})
+}
+
+func fetchProxyPassDo(ctx context.Context, endpoint, accessToken string, do func(*http.Request) (*http.Response, error)) (*ProxyPassInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, guardianURL(endpoint, "/api/v1/fpn/token"), nil)
 	if err != nil {
 		return nil, err

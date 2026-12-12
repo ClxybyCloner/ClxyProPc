@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -332,5 +333,74 @@ func TestProxyControllerSkipsRebuildWhenSessionAlreadyReplaced(t *testing.T) {
 	}
 	if rebuilds.Load() != 0 {
 		t.Fatalf("expected rebuild to be skipped, got %d rebuilds", rebuilds.Load())
+	}
+}
+
+func TestSessionDialRidesCurrentSession(t *testing.T) {
+	t.Parallel()
+
+	session := &fakeProxySession{}
+	controller := &Controller{
+		current: &managedSession{
+			session:   session,
+			expiresAt: time.Now().Add(10 * time.Minute),
+			accepting: true,
+		},
+	}
+
+	conn, err := controller.sessionDial(context.Background(), "tcp", "vpn.mozilla.org:443")
+	if err != nil {
+		t.Fatalf("sessionDial failed: %v", err)
+	}
+	if session.openCount.Load() != 1 {
+		t.Fatalf("session tunnels opened = %d, want 1", session.openCount.Load())
+	}
+	conn.Close()
+	controller.mu.Lock()
+	refs := controller.current.refs
+	controller.mu.Unlock()
+	if refs != 0 {
+		t.Fatalf("session refs after close = %d, want 0", refs)
+	}
+}
+
+func TestSessionDialRefusesExpiredSession(t *testing.T) {
+	t.Parallel()
+
+	session := &fakeProxySession{}
+	controller := &Controller{
+		current: &managedSession{
+			session:   session,
+			expiresAt: time.Now().Add(-time.Minute),
+			accepting: true,
+		},
+	}
+
+	if _, err := controller.sessionDial(context.Background(), "tcp", "vpn.mozilla.org:443"); !errors.Is(err, ErrNoUsableSession) {
+		t.Fatalf("expected ErrNoUsableSession for an expired pass, got %v", err)
+	}
+	if session.openCount.Load() != 0 {
+		t.Fatal("an expired session must not carry the fallback")
+	}
+}
+
+func TestSessionDialRefusesDeadSession(t *testing.T) {
+	t.Parallel()
+
+	session := newMortalProxySession()
+	session.alive.Store(false)
+	controller := &Controller{
+		current: &managedSession{
+			session:   session,
+			expiresAt: time.Now().Add(10 * time.Minute),
+			accepting: true,
+		},
+	}
+
+	if _, err := controller.sessionDial(context.Background(), "tcp", "vpn.mozilla.org:443"); !errors.Is(err, errProxySessionUnhealthy) {
+		t.Fatalf("expected errProxySessionUnhealthy for a dead session, got %v", err)
+	}
+	if session.openCount.Load() != 0 {
+		t.Fatal("a dead session must not carry the fallback")
 	}
 }
