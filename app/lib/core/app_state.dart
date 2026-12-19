@@ -415,11 +415,25 @@ class AppState extends ChangeNotifier {
     try {
       await _pushCore(coreId);
       await _pushMode(mode);
+      await pushTunPrograms();
       if (isHyper) {
         await _pushLocation(Prefs.server('firefox'));
       }
     } catch (e) {
       addLog('Warn', 'Could not sync settings to the core: $e');
+    }
+  }
+
+  /// Sends the split-tunnel bypass list to the core (tun.programs). The
+  /// core applies it live, so the picker calls this on every change; a
+  /// failure only logs — the list is saved and the next sync resends it.
+  Future<void> pushTunPrograms() async {
+    final api = coreProcess.api;
+    if (api == null) return;
+    try {
+      await api.pushTunPrograms(Prefs.vpnExcludedApps);
+    } catch (e) {
+      addLog('Warn', 'Could not send the split-tunnel list to the core: $e');
     }
   }
 

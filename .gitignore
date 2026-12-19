@@ -30,3 +30,5 @@ session.txt
 *~
 .DS_Store
 Thumbs.db
+
+.flutter-plugins-dependencies

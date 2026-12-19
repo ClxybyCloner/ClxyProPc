@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 
+import 'split_tunnel_apps.dart';
+
 class CoreEndpoint {
   final Uri baseUri;
   final String token;
@@ -368,6 +370,41 @@ class CoreApi {
         .timeout(const Duration(seconds: 6));
     if (res.statusCode != 200) {
       throw HttpException('power off returned ${res.statusCode}: ${res.body}');
+    }
+  }
+
+  /// The programs running on this computer (GET /api/tun/programs),
+  /// parsed for the split-tunnel picker. Throws when the core cannot
+  /// answer (offline, or TUN programs unsupported here).
+  Future<List<ProgramEntry>> runningPrograms() async {
+    final url = endpoint.baseUri.replace(path: '/api/tun/programs');
+    final res = await _client.get(url, headers: _headers).timeout(const Duration(seconds: 10));
+    if (res.statusCode != 200) {
+      throw HttpException('tun programs returned ${res.statusCode}: ${res.body}');
+    }
+    return parseRunningPrograms(jsonDecode(res.body));
+  }
+
+  /// Sends the bypassed programs to the core as tun.programs: reads the
+  /// core's settings, replaces only tun.programs, and writes the whole
+  /// config back (the dashboard's own pattern). A programs-only change
+  /// applies live — the core restarts nothing for it.
+  Future<void> pushTunPrograms(List<String> exeNames) async {
+    final getUrl = endpoint.baseUri.replace(path: '/api/settings');
+    final getRes = await _client.get(getUrl, headers: _headers).timeout(const Duration(seconds: 6));
+    if (getRes.statusCode != 200) {
+      throw HttpException('settings returned ${getRes.statusCode}: ${getRes.body}');
+    }
+    final settings = jsonDecode(getRes.body) as Map<String, dynamic>;
+    final config = settings['config'] as Map<String, dynamic>? ?? <String, dynamic>{};
+    final tun = config['tun'] as Map<String, dynamic>? ?? <String, dynamic>{};
+    tun['programs'] = exeNames.map((name) => {'name': name}).toList();
+    config['tun'] = tun;
+    final putRes = await _client
+        .put(getUrl, headers: _headers, body: jsonEncode({'config': config}))
+        .timeout(const Duration(seconds: 6));
+    if (putRes.statusCode != 200) {
+      throw HttpException('saving settings returned ${putRes.statusCode}: ${putRes.body}');
     }
   }
 
