@@ -55,6 +55,9 @@ type SOCKSServer struct {
 	handshakeTimeout time.Duration
 	idleTimeout      time.Duration
 	connSlots        chan struct{}
+	// openLog rate-limits the tunnel-open failure warnings (zero value
+	// is ready to use).
+	openLog openFailureLimiter
 }
 
 func NewSOCKSServer(upstream tunnelOpener, handshakeTimeout, idleTimeout time.Duration, maxConns int) *SOCKSServer {

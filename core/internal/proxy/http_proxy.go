@@ -124,6 +124,7 @@ func (s *SOCKSServer) openTarget(client net.Conn, target, clientAddr, inbound st
 		conn, err = s.upstream.OpenTunnel(target)
 	}
 	if err == nil {
+		s.openLog.clearTarget(target)
 		logx.Debug("upstream tunnel open succeeded client=%s target=%s", clientAddr, logx.Target(target))
 		transport := ""
 		if s.Transport != nil {
@@ -135,9 +136,13 @@ func (s *SOCKSServer) openTarget(client net.Conn, target, clientAddr, inbound st
 	if portRefused(target, err) {
 		host, port, _ := net.SplitHostPort(target)
 		s.Notices.record(NoticePort, port, host)
-		logx.Warn("Mozilla's proxy does not connect to port %s; it connects to ports %s only client=%s target=%s", port, UpstreamPortsText, clientAddr, logx.Target(target))
+		if log, repeated := s.openLog.allow(openFailureKey(target, err)); log {
+			logx.Warn("Mozilla's proxy does not connect to port %s; it connects to ports %s only client=%s target=%s%s", port, UpstreamPortsText, clientAddr, logx.Target(target), repeatedSuffix(repeated))
+		}
 	} else {
-		logx.Warn("upstream tunnel open failed client=%s target=%s err=%s", clientAddr, logx.Target(target), logx.Err(err))
+		if log, repeated := s.openLog.allow(openFailureKey(target, err)); log {
+			logx.Warn("upstream tunnel open failed client=%s target=%s err=%s%s", clientAddr, logx.Target(target), logx.Err(err), repeatedSuffix(repeated))
+		}
 	}
 	return nil, err
 }
