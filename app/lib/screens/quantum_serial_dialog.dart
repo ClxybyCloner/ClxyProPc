@@ -13,8 +13,10 @@ import '../theme/clxy_colors.dart';
 /// Activation (Android v1.5.37–v1.5.38): a built-in serial is accepted
 /// offline; anything else must be active on the panel first; either way
 /// this device is registered against the serial's max uses. When the
-/// panel cannot be reached, activation still goes through (grace) — the
-/// limit only bites when the panel answers.
+/// panel cannot be reached, activation still goes through (grace) and
+/// the serial is marked unverified until the panel's first real
+/// verdict after connect; only a panel that answers and rejects the
+/// serial makes it invalid (v1.5.51).
 class QuantumSerialDialog extends StatefulWidget {
   final VoidCallback onDismiss;
   final VoidCallback onActivated;
@@ -39,6 +41,7 @@ class _QuantumSerialDialogState extends State<QuantumSerialDialog> {
   final TextEditingController _controller = TextEditingController();
   bool _invalid = false;
   bool _limitReached = false;
+  String? _lockedReason;
   bool _checking = false;
   bool _success = false;
 
@@ -50,12 +53,13 @@ class _QuantumSerialDialogState extends State<QuantumSerialDialog> {
       _checking = true;
       _invalid = false;
       _limitReached = false;
+      _lockedReason = null;
     });
     final result = await SerialCheck.activate(code, Prefs.deviceId, model: SerialCheck.deviceModel());
     if (!mounted) return;
     setState(() => _checking = false);
     switch (result) {
-      case SerialValid():
+      case SerialValid(unverified: final unverified):
         // Show the success celebration, then close and connect.
         setState(() => _success = true);
         await Future.delayed(const Duration(milliseconds: 900));
@@ -66,9 +70,14 @@ class _QuantumSerialDialogState extends State<QuantumSerialDialog> {
         Prefs.quantumUnlocked = true;
         // Only the hash is kept — the serial itself is never stored.
         Prefs.serialHash = QuantumSerial.hashOf(code);
+        // Accepted while the panel was unreachable: the post-connect
+        // check verifies it through the tunnel.
+        Prefs.serialUnverified = unverified;
         widget.onActivated();
       case SerialInvalid():
         setState(() => _invalid = true);
+      case SerialActivationLocked(reason: final reason):
+        setState(() => _lockedReason = reason);
       case SerialLimitReached():
         setState(() => _limitReached = true);
     }
@@ -198,6 +207,19 @@ class _QuantumSerialDialogState extends State<QuantumSerialDialog> {
                   const Text(
                     'Invalid serial number. Please check it and try again.',
                     style: TextStyle(
+                      fontSize: 11.5,
+                      color: ClxyColors.redDisconnectStart,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                if (_lockedReason != null) ...[
+                  const SizedBox(height: 8.0),
+                  Text(
+                    _lockedReason == 'expired'
+                        ? 'Your serial has expired — the days on your plan ran out. Enter a new serial to connect again.'
+                        : 'Your serial was locked. Enter a new serial to connect again.',
+                    style: const TextStyle(
                       fontSize: 11.5,
                       color: ClxyColors.redDisconnectStart,
                     ),

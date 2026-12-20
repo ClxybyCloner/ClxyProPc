@@ -122,6 +122,17 @@ class Prefs {
     _save();
   }
 
+  /// True when the stored serial was accepted while the panel was
+  /// unreachable (grace activation): the unlock stands, but the
+  /// panel's first verdict that positively rejects the hash clears
+  /// it. Cleared as soon as the panel confirms the serial.
+  static bool get serialUnverified =>
+      _data['serialUnverified'] as bool? ?? false;
+  static set serialUnverified(bool value) {
+    _data['serialUnverified'] = value;
+    _save();
+  }
+
   /// Local calendar day (year*1000 + day-of-year) of the last completed
   /// online serial check. The check runs at most once a day — on the
   /// first connect after midnight — so it never slows connects down.

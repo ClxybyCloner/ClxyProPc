@@ -8,6 +8,7 @@ import 'core_process.dart';
 import 'github_updates.dart';
 import 'models.dart';
 import 'prefs.dart';
+import 'serial_decision.dart';
 import 'psiphon_exit.dart';
 import 'quantum_sub.dart';
 import 'serial_check.dart';
@@ -562,23 +563,29 @@ class AppState extends ChangeNotifier {
       serialCheckedToday = true;
     } else {
       final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
-      if (result is SerialActive) {
-        addLog('serial', 'active, ${result.daysLeft} days left');
-        Prefs.serialCheckDay = todayDay();
-        Prefs.serialDaysLeft = result.daysLeft;
-        serialDaysLeft = result.daysLeft;
-        notifyListeners();
-      } else if (result is SerialLocked) {
-        // The lock dialog asks for a new serial; entering one starts
-        // a fresh connect from the dialog's onActivated, so this
-        // connect just ends here.
-        await handleLockedSerial(result.reason);
-        return;
-      } else {
-        // No verdict today (offline / rate-limited / unknown):
-        // count the day as checked, so the next connects today are
-        // instant, and try again tomorrow.
-        Prefs.serialCheckDay = todayDay();
+      switch (decideRecheck(
+          unverified: Prefs.serialUnverified,
+          verdict: SerialCheck.verdictOf(result))) {
+        case RecheckDecision.verified:
+          final active = result as SerialActive;
+          addLog('serial', 'active, ${active.daysLeft} days left');
+          Prefs.serialUnverified = false;
+          Prefs.serialCheckDay = todayDay();
+          Prefs.serialDaysLeft = active.daysLeft;
+          serialDaysLeft = active.daysLeft;
+          notifyListeners();
+        case RecheckDecision.lock:
+          // The lock dialog asks for a new serial; entering one starts
+          // a fresh connect from the dialog's onActivated, so this
+          // connect just ends here.
+          await handleLockedSerial(
+              result is SerialLocked ? result.reason : 'invalid');
+          return;
+        case RecheckDecision.keepGrace:
+          // No verdict today (offline / rate-limited / unknown):
+          // count the day as checked, so the next connects today are
+          // instant, and try again tomorrow.
+          Prefs.serialCheckDay = todayDay();
       }
     }
 
@@ -819,6 +826,7 @@ class AppState extends ChangeNotifier {
     Prefs.hyperUnlocked = false;
     Prefs.quantumUnlocked = false;
     Prefs.serialHash = '';
+    Prefs.serialUnverified = false;
     Prefs.serialDaysLeft = -1;
     serialDaysLeft = -1;
     notifyListeners();
@@ -826,9 +834,13 @@ class AppState extends ChangeNotifier {
         status == VpnStatus.connecting) {
       await disconnect();
     }
-    serialNotice = reason == 'expired'
-        ? 'Your serial has expired — the days on your plan ran out. Enter a new serial to connect again.'
-        : 'Your serial was locked. Enter a new serial to connect again.';
+    serialNotice = switch (reason) {
+      'expired' =>
+        'Your serial has expired — the days on your plan ran out. Enter a new serial to connect again.',
+      'invalid' =>
+        'That serial is not recognized. Enter a valid serial to connect again.',
+      _ => 'Your serial was locked. Enter a new serial to connect again.',
+    };
     await onSerialLocked?.call(isHyper, reason);
   }
 
@@ -840,15 +852,23 @@ class AppState extends ChangeNotifier {
     final hash = Prefs.serialHash;
     if (hash.isEmpty) return;
     final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
-    if (result is SerialActive) {
-      Prefs.serialCheckDay = todayDay();
-      Prefs.serialDaysLeft = result.daysLeft;
-      serialDaysLeft = result.daysLeft;
-      notifyListeners();
-    } else if (result is SerialLocked) {
-      await handleLockedSerial(result.reason);
+    switch (decideRecheck(
+        unverified: Prefs.serialUnverified,
+        verdict: SerialCheck.verdictOf(result))) {
+      case RecheckDecision.verified:
+        final active = result as SerialActive;
+        Prefs.serialUnverified = false;
+        Prefs.serialCheckDay = todayDay();
+        Prefs.serialDaysLeft = active.daysLeft;
+        serialDaysLeft = active.daysLeft;
+        notifyListeners();
+      case RecheckDecision.lock:
+        await handleLockedSerial(
+            result is SerialLocked ? result.reason : 'invalid');
+      case RecheckDecision.keepGrace:
+        // No verdict — the day was already counted as checked.
+        break;
     }
-    // Unknown: nothing to do — the day was already counted as checked.
   }
 
   /// Refreshes the displayed remaining days after midnight (once a day,
@@ -866,6 +886,7 @@ class AppState extends ChangeNotifier {
     }
     final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
     if (result is SerialActive) {
+      Prefs.serialUnverified = false;
       Prefs.serialCheckDay = todayDay();
       Prefs.serialDaysLeft = result.daysLeft;
       serialDaysLeft = result.daysLeft;
@@ -892,15 +913,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final result = await SerialCheck.check(hash, deviceId: Prefs.deviceId, model: SerialCheck.deviceModel());
-      if (result is SerialActive) {
-        addLog('serial', 'manual refresh, ${result.daysLeft} days left');
-        Prefs.serialCheckDay = todayDay();
-        Prefs.serialDaysLeft = result.daysLeft;
-        serialDaysLeft = result.daysLeft;
-      } else if (result is SerialLocked) {
-        await handleLockedSerial(result.reason);
+      switch (decideRecheck(
+          unverified: Prefs.serialUnverified,
+          verdict: SerialCheck.verdictOf(result))) {
+        case RecheckDecision.verified:
+          final active = result as SerialActive;
+          addLog('serial', 'manual refresh, ${active.daysLeft} days left');
+          Prefs.serialUnverified = false;
+          Prefs.serialCheckDay = todayDay();
+          Prefs.serialDaysLeft = active.daysLeft;
+          serialDaysLeft = active.daysLeft;
+        case RecheckDecision.lock:
+          await handleLockedSerial(
+              result is SerialLocked ? result.reason : 'invalid');
+        case RecheckDecision.keepGrace:
+          // No verdict: the old number stays.
+          break;
       }
-      // Unknown: the old number stays.
     } finally {
       refreshingSerialDays = false;
       notifyListeners();

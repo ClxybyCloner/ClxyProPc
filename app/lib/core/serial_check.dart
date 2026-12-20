@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'quantum_serial.dart';
+import 'serial_decision.dart';
 
 /// Online serial check against the owner's hesabchi panel Worker
 /// (hesabchi.ashkanfadaeii.workers.dev, /api/serial/check). Direct port
@@ -26,13 +27,23 @@ import 'quantum_serial.dart';
 /// (429), malformed reply, or a serial the panel does not know at all
 /// ("unknown", e.g. a legacy serial not yet linked to a panel member) —
 /// connects with the cached unlock, so a server hiccup never bricks a
-/// user. The lock only bites when the panel positively says so.
+/// user. The lock only bites when the panel positively says so. One
+/// refinement (v1.5.51): a serial accepted while the panel was
+/// unreachable is marked unverified, and the panel's first real
+/// verdict — including "does not know this serial" — settles it;
+/// see serial_decision.dart. The verdict distinction rides on
+/// [SerialUnknown.panelAnswered].
 class SerialCheck {
   static const _checkUrl =
       'https://hesabchi.ashkanfadaeii.workers.dev/api/serial/check?hash=';
   static const _activateUrl =
       'https://hesabchi.ashkanfadaeii.workers.dev/api/serial/activate?hash=';
   static const _timeout = Duration(seconds: 4);
+
+  /// Activation is a user waiting on a dialog, not a background
+  /// check: give a slow or filtered path longer before giving up
+  /// (and even then, unreachable means grace, not "invalid").
+  static const _activationTimeout = Duration(seconds: 10);
 
   /// Human-readable device model — sent with every check/activation so
   /// the panel can show which device a serial is used on. Windows has
@@ -82,6 +93,7 @@ class SerialCheck {
     String hash, {
     String deviceId = '',
     String model = '',
+    Duration timeout = _timeout,
   }) async {
     try {
       final res = await http
@@ -90,7 +102,7 @@ class SerialCheck {
                 '$_checkUrl$hash${_deviceQuery(deviceId, model)}${_todayQuery()}'),
             headers: const {'Accept': 'application/json'},
           )
-          .timeout(_timeout);
+          .timeout(timeout);
       if (res.statusCode != 200) return const SerialResult.unknown();
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       if (json['ok'] == true) {
@@ -100,11 +112,24 @@ class SerialCheck {
       if (reason == 'expired' || reason == 'revoked') {
         return SerialResult.locked(reason);
       }
-      return const SerialResult.unknown();
+      // The panel answered with a verdict body and does not know
+      // this serial — a positive rejection, unlike a network
+      // failure. The distinction decides grace vs invalid.
+      return const SerialResult.unknown(panelAnswered: true);
     } catch (_) {
       return const SerialResult.unknown();
     }
   }
+
+  /// Reduces a [SerialResult] to the [PanelVerdict] the pure
+  /// decision logic in serial_decision.dart works with.
+  static PanelVerdict verdictOf(SerialResult result) => switch (result) {
+        SerialActive() => PanelVerdict.active,
+        SerialLocked(reason: 'expired') => PanelVerdict.lockedExpired,
+        SerialLocked() => PanelVerdict.lockedRevoked,
+        SerialUnknown(panelAnswered: true) => PanelVerdict.answeredUnknown,
+        SerialUnknown() => PanelVerdict.unreachable,
+      };
 
   /// Full activation check for a submitted serial. A built-in serial is
   /// accepted offline; anything else must be active on the panel first.
@@ -113,18 +138,33 @@ class SerialCheck {
   /// against the serial's max uses, so a code shared with friends stops
   /// working once its limit is spent. A re-activation from the same
   /// device (e.g. after reinstalling) succeeds without burning a use.
-  /// When the panel cannot be reached, the activation still goes through
-  /// (grace) — the limit only bites when the panel answers.
+  /// When the panel cannot be reached, the activation still goes
+  /// through (grace, [SerialValid.unverified]) — the panel's first
+  /// real verdict afterwards confirms or rejects it. Only a panel
+  /// that answers and rejects the serial makes it invalid.
   static Future<SerialActivation> activate(
     String code,
     String deviceId, {
     String model = '',
   }) async {
     final hash = QuantumSerial.hashOf(code);
+    var unverified = false;
     if (!QuantumSerial.isValid(code)) {
-      final panel =
-          await check(hash, deviceId: deviceId, model: model);
-      if (panel is! SerialActive) return const SerialActivation.invalid();
+      final panel = await check(hash,
+          deviceId: deviceId, model: model, timeout: _activationTimeout);
+      switch (decideActivation(
+          builtIn: false, verdict: verdictOf(panel))) {
+        case ActivationDecision.register:
+          break;
+        case ActivationDecision.invalid:
+          return const SerialActivation.invalid();
+        case ActivationDecision.lockedExpired:
+          return const SerialActivation.locked('expired');
+        case ActivationDecision.lockedRevoked:
+          return const SerialActivation.locked('revoked');
+        case ActivationDecision.graceUnverified:
+          unverified = true;
+      }
     }
     final registered =
         await _registerActivation(hash, deviceId, model: model);
@@ -132,7 +172,7 @@ class SerialCheck {
       return SerialActivation.limitReached(
           registered.uses, registered.maxUses);
     }
-    return const SerialActivation.valid();
+    return SerialActivation.valid(unverified: unverified);
   }
 
   /// Registers this device for the serial; see [activate].
@@ -174,7 +214,7 @@ sealed class SerialResult {
   const SerialResult();
   const factory SerialResult.active(int daysLeft) = SerialActive;
   const factory SerialResult.locked(String reason) = SerialLocked;
-  const factory SerialResult.unknown() = SerialUnknown;
+  const factory SerialResult.unknown({bool panelAnswered}) = SerialUnknown;
 }
 
 class SerialActive extends SerialResult {
@@ -188,26 +228,43 @@ class SerialLocked extends SerialResult {
 }
 
 class SerialUnknown extends SerialResult {
-  const SerialUnknown();
+  /// True when the panel answered with a verdict body and does not
+  /// know this serial — a positive rejection. False when no verdict
+  /// arrived at all (offline, timeout, rate-limited, malformed).
+  final bool panelAnswered;
+  const SerialUnknown({this.panelAnswered = false});
 }
 
 /// Activation outcome — what the dialog shows after the user submits.
 sealed class SerialActivation {
   const SerialActivation();
-  const factory SerialActivation.valid() = SerialValid;
+  const factory SerialActivation.valid({bool unverified}) = SerialValid;
   const factory SerialActivation.invalid() = SerialInvalid;
+  const factory SerialActivation.locked(String reason) =
+      SerialActivationLocked;
   const factory SerialActivation.limitReached(int uses, int maxUses) =
       SerialLimitReached;
 }
 
-/// The serial may unlock this device.
+/// The serial may unlock this device. [unverified] is true when the
+/// panel could not be reached at activation (grace): the unlock
+/// stands, but the panel's first real verdict afterwards confirms
+/// or rejects the serial.
 class SerialValid extends SerialActivation {
-  const SerialValid();
+  final bool unverified;
+  const SerialValid({this.unverified = false});
 }
 
-/// No such serial (or expired/revoked) — show "invalid".
+/// The panel answered and does not know this serial — show "invalid".
 class SerialInvalid extends SerialActivation {
   const SerialInvalid();
+}
+
+/// The panel answered: this serial is expired or revoked — show
+/// that reason, not a generic "invalid".
+class SerialActivationLocked extends SerialActivation {
+  final String reason;
+  const SerialActivationLocked(this.reason);
 }
 
 /// The serial exists but its usage limit is spent — show the limit message.
