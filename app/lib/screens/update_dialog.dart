@@ -32,6 +32,7 @@ class _UpdateDialog extends StatelessWidget {
       await AppUpdater.ensureDownloaded(
         version: update.version,
         downloadUrl: update.downloadUrl,
+        sha256: update.sha256,
       );
     } catch (_) {
       // The failure is in the download state the dialog shows.

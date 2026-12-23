@@ -10,6 +10,7 @@ import '../components/route_tunnel_box.dart';
 import '../components/shield_icon.dart';
 import '../components/signal_bars.dart';
 import '../core/app_state.dart';
+import '../core/features.dart';
 import '../core/prefs.dart';
 import '../core/psiphon_exit.dart';
 import '../theme/clxy_colors.dart';
@@ -371,10 +372,12 @@ class HomeScreen extends StatelessWidget {
                 SizedBox(height: sectionGap),
               ],
 
-              // Dual-Core Switcher
-              _buildCoreSwitcher(),
-
-              SizedBox(height: sectionGap),
+              // Dual-Core Switcher (hidden while Quantum is off —
+              // Features.quantumEnabled, Android v1.5.51)
+              if (Features.quantumEnabled) ...[
+                _buildCoreSwitcher(),
+                SizedBox(height: sectionGap),
+              ],
 
               // Shield + Status text
               Row(

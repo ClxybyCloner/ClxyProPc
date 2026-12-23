@@ -73,11 +73,17 @@ class UpdateInfo {
   final String changelog;
   final String downloadUrl;
 
+  /// SHA-256 hex of the zip asset from the GitHub API `digest`
+  /// field ('' when the API lists none — the download then relies
+  /// on the size check alone, Android v1.5.50).
+  final String sha256;
+
   UpdateInfo({
     required this.version,
     required this.url,
     required this.changelog,
     required this.downloadUrl,
+    this.sha256 = '',
   });
 }
 

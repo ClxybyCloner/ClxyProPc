@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 /// Self-updater for the portable Windows build.
@@ -22,9 +23,35 @@ import 'package:http/http.dart' as http;
 ///
 /// This file is pure Dart (no Flutter import) so its download/extract/script
 /// logic can be exercised with plain `dart`.
+///
+/// Integrity (Android v1.5.50): when the GitHub API lists the asset's
+/// SHA-256 (`digest`), the downloaded zip is verified against it
+/// before it can be installed — a copy corrupted in transit (the
+/// 1.5.49 in-app update downloaded through an unstable tunnel and
+/// the installer rejected it) is deleted, never handed to the
+/// installer. A transient failure or corruption retries the download
+/// once automatically; an HTTP error answer from GitHub is final.
 class AppUpdater {
   /// Name of the helper batch file, written next to the running exe.
   static const String scriptName = 'clxy-update.bat';
+
+  /// Parses a GitHub asset `digest` (`sha256:<hex>`) into the bare
+  /// lowercase hex, '' for anything else (absent, other algorithm,
+  /// malformed) — verification is then skipped, size check only.
+  static String sha256FromDigest(String? digest) {
+    if (digest == null) return '';
+    final d = digest.trim().toLowerCase();
+    if (!d.startsWith('sha256:')) return '';
+    final hex = d.substring('sha256:'.length);
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(hex)) return '';
+    return hex;
+  }
+
+  /// SHA-256 hex of a file, streamed (the zip is ~45 MB).
+  static Future<String> sha256OfFile(File file) async {
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString();
+  }
 
   /// Snapshot of one version's update download. The UI reads the current
   /// snapshot with [downloadState] and listens to [downloadStream].
@@ -53,52 +80,92 @@ class AppUpdater {
   /// Downloads [version]'s zip in the background (or joins the download
   /// already running for it). Safe to call from any screen; the download
   /// continues if the caller goes away. A zip already downloaded for this
-  /// version is returned without downloading again.
+  /// version is returned without downloading again — after the SHA-256
+  /// check when [sha256] is known, so a corrupt leftover from an
+  /// earlier attempt is replaced instead of installed.
   static Future<File> ensureDownloaded({
     required String version,
     required String downloadUrl,
+    String sha256 = '',
   }) {
     final existing = _downloadFutures[version];
     if (existing != null) return existing;
     final done = _downloadStates[version];
     if (done != null && done.downloaded) {
       final zip = File(zipPathFor(version));
-      if (zip.existsSync()) return Future.value(zip);
-      _downloadStates.remove(version);
+      if (zip.existsSync() && sha256.isEmpty) return Future.value(zip);
+      if (!zip.existsSync()) _downloadStates.remove(version);
     }
-    final future = _download(version, downloadUrl);
+    final future = _download(version, downloadUrl, sha256);
     _downloadFutures[version] = future;
     return future;
   }
 
-  static Future<File> _download(String version, String downloadUrl) async {
+  static Future<File> _download(
+      String version, String downloadUrl, String sha256) async {
     if (downloadUrl.isEmpty) {
       throw Exception('No download link for v$version');
     }
     _emit(UpdateDownloadState(
         version: version, progress: 0, status: 'Downloading v$version…'));
-    try {
-      final zip = await downloadZip(
-        downloadUrl,
-        zipPathFor(version),
-        (progress, status) => _emit(UpdateDownloadState(
-            version: version, progress: progress, status: status)),
-      );
-      _emit(UpdateDownloadState(
+    // One automatic retry on a transient failure or a corrupted
+    // copy; an HTTP error answer from GitHub is final (Android
+    // v1.5.50).
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final zip = await downloadZip(
+          downloadUrl,
+          zipPathFor(version),
+          (progress, status) => _emit(UpdateDownloadState(
+              version: version, progress: progress, status: status)),
+        );
+        if (sha256.isNotEmpty) {
+          _emit(UpdateDownloadState(
+              version: version,
+              progress: 1,
+              status: 'Verifying download…'));
+          final actual = await sha256OfFile(zip);
+          if (actual != sha256) {
+            // Never hand a corrupt zip to the installer: delete it
+            // so the retry (or the next attempt) starts clean
+            // instead of resuming the bad bytes.
+            try {
+              await zip.delete();
+            } catch (_) {}
+            throw Exception('Download corrupted (SHA-256 mismatch)');
+          }
+        }
+        _emit(UpdateDownloadState(
+            version: version,
+            progress: 1,
+            status: 'Download complete — ready to install.',
+            downloaded: true));
+        return zip;
+      } on DownloadHttpException catch (e) {
+        _downloadFutures.remove(version);
+        _emit(UpdateDownloadState(
           version: version,
-          progress: 1,
-          status: 'Download complete — ready to install.',
-          downloaded: true));
-      return zip;
-    } catch (e) {
-      _downloadFutures.remove(version);
-      _emit(UpdateDownloadState(
-        version: version,
-        status: 'Download failed',
-        error: e.toString().replaceFirst('Exception: ', ''),
-      ));
-      rethrow;
+          status: 'Download failed',
+          error: e.toString().replaceFirst('Exception: ', ''),
+        ));
+        rethrow;
+      } catch (e) {
+        if (attempt == 1) {
+          _downloadFutures.remove(version);
+          _emit(UpdateDownloadState(
+            version: version,
+            status: 'Download failed',
+            error: e.toString().replaceFirst('Exception: ', ''),
+          ));
+          rethrow;
+        }
+        _emit(UpdateDownloadState(
+            version: version,
+            progress: 0,
+            status: 'Download interrupted — retrying…'));
+      }
     }
+    throw StateError('unreachable');
   }
 
   /// Installs a zip already fetched by [ensureDownloaded]: extracts it,
@@ -203,7 +270,7 @@ start "" "%APP_DIR%ClxyPro.exe"
         return file;
       }
       if (res.statusCode != 200 && res.statusCode != 206) {
-        throw Exception('Download failed (HTTP ${res.statusCode})');
+        throw DownloadHttpException(res.statusCode);
       }
       // 206 with a Range means the server resumes; 200 means it ignored
       // the Range, so the partial file is discarded and we start over.
@@ -269,6 +336,17 @@ start "" "%APP_DIR%ClxyPro.exe"
     throw Exception('Downloaded zip has no ClxyPro.exe');
   }
 
+}
+
+/// An HTTP error answer from the download server. Final — the
+/// automatic retry does not apply (Android v1.5.50: a GitHub HTTP
+/// answer is a verdict, not a transient failure).
+class DownloadHttpException implements Exception {
+  final int statusCode;
+  const DownloadHttpException(this.statusCode);
+
+  @override
+  String toString() => 'Download failed (HTTP $statusCode)';
 }
 
 /// Snapshot of one version's update download, for the UI. The download

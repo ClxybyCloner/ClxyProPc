@@ -43,9 +43,13 @@ const String quantumPanelUrl =
 
 /// The 10 relays from the live Godfather sub (verified 2026-12-08,
 /// panel V2.9.48, version 13), with the renamed remarks and each
-/// relay's own SNI. The last two entries are the sub's own
-/// branding/countdown lines, kept as-is (same pass-through rule as
-/// before); the numbered ones are renamed to ClXY 1..8.
+/// relay's own SNI, plus the 3 field-proven relays added 2026-12-21
+/// (Android v1.5.49: on MCI the working MASQUE paths are H3 to
+/// 162.159.199.1 and the IPv6 edges 2606:4700:103::1/::2, H2 with
+/// SNI www.chess.com on IPv6; H2/IPv4 is closed). The last two
+/// Godfather entries are the sub's own branding/countdown lines,
+/// kept as-is (same pass-through rule as before); the numbered ones
+/// are renamed to ClXY 1..8.
 const List<QuantumRelay> bundledQuantumRelays = [
   QuantumRelay(
       name: 'ClXY 1', endpoint: '162.159.198.200:443', sni: 'chatgpt.com'),
@@ -81,6 +85,18 @@ const List<QuantumRelay> bundledQuantumRelays = [
       name: '⏳ 30 روز مانده',
       endpoint: '162.159.199.2:8443',
       sni: 'www.chatgpt.com'),
+  QuantumRelay(
+      name: 'ClXY 9',
+      endpoint: '162.159.199.1:443',
+      sni: 'www.chess.com'),
+  QuantumRelay(
+      name: 'ClXY 10',
+      endpoint: '[2606:4700:103::1]:443',
+      sni: 'www.chess.com'),
+  QuantumRelay(
+      name: 'ClXY 11',
+      endpoint: '[2606:4700:103::2]:443',
+      sni: 'www.chess.com'),
 ];
 
 /// Re-remarks relay names for display: the sub's remarks carry their
@@ -201,7 +217,8 @@ List<QuantumRelay>? parsePanelRelays(Object? array) {
   final seen = <String, ({String name, String sni})>{};
   for (final item in array) {
     if (item is! Map<String, dynamic>) continue;
-    final endpoint = (item['endpoint']?.toString() ?? '').trim();
+    final endpoint =
+        normalizeEndpoint((item['endpoint']?.toString() ?? '').trim());
     if (splitEndpoint(endpoint) == null) continue;
     var name = (item['name']?.toString() ?? '').trim();
     if (name.isEmpty) name = endpoint;
@@ -213,6 +230,24 @@ List<QuantumRelay>? parsePanelRelays(Object? array) {
       .map((e) =>
           QuantumRelay(endpoint: e.key, name: e.value.name, sni: e.value.sni))
       .toList();
+}
+
+/// Canonical endpoint form: an IPv6 host is bracketed
+/// (`[2606:4700:103::1]:443`) so the stored, pinned and compared
+/// forms are one and the same (Android v1.5.49). IPv4/hostname
+/// endpoints and already-bracketed ones pass through unchanged;
+/// anything that does not parse is returned as-is for the caller's
+/// splitEndpoint check to reject.
+String normalizeEndpoint(String endpoint) {
+  final e = endpoint.trim();
+  if (e.startsWith('[')) return e;
+  final colon = e.lastIndexOf(':');
+  if (colon <= 0) return e;
+  final host = e.substring(0, colon);
+  final port = e.substring(colon + 1);
+  if (!host.contains(':')) return e;
+  if (int.tryParse(port) == null) return e;
+  return '[$host]:$port';
 }
 
 /// Splits an endpoint into (host, port). Handles IPv4/hostname

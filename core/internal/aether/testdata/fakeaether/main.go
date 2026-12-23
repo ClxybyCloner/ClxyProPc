@@ -23,6 +23,7 @@ func main() {
 	flag.Bool("masque", false, "MASQUE mode (ignored)")
 	flag.Bool("h2", false, "HTTP/2 (ignored)")
 	flag.Bool("h3", false, "HTTP/3 (ignored)")
+	flag.Bool("dual", false, "dual-stack scan (ignored)")
 	flag.Bool("quick-reconnect", false, "fast reconnect (ignored)")
 	flag.String("peer", "", "cached peer (ignored)")
 	flag.String("masque-sni", "", "MASQUE SNI (ignored)")
