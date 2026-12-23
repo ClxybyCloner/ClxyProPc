@@ -114,13 +114,6 @@ class AppState extends ChangeNotifier {
   }
 
   String coreId = 'firefox'; // 'firefox' (CLXY Hyper) or 'aether' (CLXY Quantum)
-
-  /// Set when a Quantum connect's tunnel came up but carried no
-  /// traffic (reachability failed): the next Quantum connect skips
-  /// the pinned/cached peer and scans directly, instead of looping
-  /// forever on a relay whose tunnel validates but passes nothing
-  /// (Android v1.5.49, Hossein's 2026-12-21 log).
-  bool _quantumSkipPeerOnce = false;
   String mode = 'VPN'; // 'VPN' or 'PROXY'
 
   // Route & Server
@@ -781,12 +774,6 @@ class AppState extends ChangeNotifier {
         reachOk = await api.verifyReachability();
       }
       if (!reachOk) {
-        // Quantum dead-tunnel loop (Android v1.5.49): the relay's
-        // tunnel validated but carries no traffic. Retrying would
-        // quick-reconnect to the same peer and fail the same way
-        // forever, never reaching the scan — so the next Quantum
-        // connect skips the peer and scans directly.
-        if (isQuantum) _quantumSkipPeerOnce = true;
         throw Exception(
             'Tunnel is up but carries no traffic — the traffic check failed');
       }
@@ -1048,19 +1035,6 @@ class AppState extends ChangeNotifier {
   Future<void> _applyQuantumPeer() async {
     final file = File(
         '${Prefs.userDataDir.path}${Platform.pathSeparator}aether-peer.txt');
-    // Dead-tunnel loop break (Android v1.5.49): the last Quantum
-    // tunnel validated but carried no traffic, so this connect gets
-    // no peer at all — the supervisor scans (dual-stack) instead of
-    // quick-reconnecting to the same dead relay.
-    if (_quantumSkipPeerOnce) {
-      _quantumSkipPeerOnce = false;
-      try {
-        if (await file.exists()) await file.delete();
-      } catch (_) {}
-      addLog('VPN',
-          'Quantum relay skipped once (last tunnel carried no traffic) — scanning');
-      return;
-    }
     // Priority (v1.5.44): an explicit user pin wins; else the relay the
     // core PROVED by serving (aether-peer.txt, written only on serve
     // since v1.5.44 — Android's KEY_CACHED_PEER rule); else a fresh
@@ -1071,7 +1045,7 @@ class AppState extends ChangeNotifier {
     // stage twice while a proven relay would have served at once.
     // Auto leaves the file alone when it already holds a proven peer:
     // the supervisor reads it directly for the quick stage.
-    var peer = normalizeEndpoint(Prefs.server('aether'));
+    var peer = Prefs.server('aether');
     if (peer.isEmpty || Prefs.serverAetherAuto) {
       final cached = await _readCachedQuantumPeer(file);
       if (cached.isNotEmpty) {
@@ -1128,8 +1102,8 @@ class AppState extends ChangeNotifier {
   Future<String> _readCachedQuantumPeer(File file) async {
     try {
       final raw = (await file.readAsString()).trim();
-      final first = normalizeEndpoint(raw.split('\n').first.trim());
-      if (splitEndpoint(first) != null) {
+      final first = raw.split('\n').first.trim();
+      if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$').hasMatch(first)) {
         return first;
       }
     } catch (_) {}
@@ -1155,12 +1129,11 @@ class AppState extends ChangeNotifier {
   /// SNI per relay — the Dec 7 finding was that aether's default SNI
   /// validates the tunnel but carries no traffic on the rotated configs.
   String _sniForQuantumRelay(String endpoint) {
-    final normalized = normalizeEndpoint(endpoint);
     for (final s in servers) {
-      if (s.key == normalized && s.sni.isNotEmpty) return s.sni;
+      if (s.key == endpoint && s.sni.isNotEmpty) return s.sni;
     }
     for (final r in cachedQuantumRelays()) {
-      if (r.endpoint == normalized) return r.sni;
+      if (r.endpoint == endpoint) return r.sni;
     }
     return 'chatgpt.com';
   }

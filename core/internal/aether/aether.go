@@ -18,10 +18,7 @@ import (
 	"github.com/ClxybyCloner/ClxyProPc/core/internal/logx"
 )
 
-// peerRegex finds a relay endpoint in an aether log line: IPv4
-// host:port or bracketed IPv6 [host]:port (the dual-stack scan can
-// serve through an IPv6 edge, Android v1.5.49).
-var peerRegex = regexp.MustCompile(`(?:(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-fA-F:]+\]):\d{2,5}`)
+var peerRegex = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}`)
 
 // ServingMarker is the line aether prints once its SOCKS5 server accepts
 // connections (matched as a substring: the line carries the bind address
@@ -55,10 +52,10 @@ type Process struct {
 	lastErr error
 	// terminal is set once the scan is over for good (serving, or an
 	// error no restage can fix, such as a registration failure).
-	terminal bool
+	terminal       bool
 	// masqueSNI is the SNI this run dials with (set at Start, used when
 	// the working peer is saved so the next run dials the same SNI).
-	masqueSNI      string
+	masqueSNI     string
 	discoveredPeer string
 	socksPort      int
 	workDir        string
@@ -174,14 +171,10 @@ func (p *Process) Start(ctx context.Context, useH3 bool, cachedPeer, masqueSNI s
 		args = append(args, "--quick-reconnect", "--peer", cachedPeer, "--h2")
 		stage = "quick"
 	} else if useH3 {
-		// Scan stages run dual-stack (Android v1.5.49): on MCI the
-		// working MASQUE paths are H3 to 162.159.199.1 and the IPv6
-		// edges 2606:4700:103::1/::2, H2 with SNI www.chess.com on
-		// IPv6; H2/IPv4 is closed. An IPv4-only scan never finds them.
-		args = append(args, "--h3", "--dual")
+		args = append(args, "--h3")
 		stage = "h3"
 	} else {
-		args = append(args, "--h2", "--dual")
+		args = append(args, "--h2")
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -250,7 +243,7 @@ func (p *Process) pumpLogs(stdout io.Reader) {
 			}
 		}
 		if match := peerRegex.FindString(line); match != "" {
-			if !strings.HasPrefix(match, "127.0.0.1") && !strings.HasPrefix(match, "0.0.0.0") && !strings.HasPrefix(match, "[::1]") {
+			if !strings.HasPrefix(match, "127.0.0.1") && !strings.HasPrefix(match, "0.0.0.0") {
 				p.mu.Lock()
 				p.discoveredPeer = match
 				serving := p.serving

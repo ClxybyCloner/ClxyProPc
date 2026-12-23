@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'app_updater.dart';
 import 'models.dart';
 
 class GithubUpdates {
@@ -38,7 +37,6 @@ class GithubUpdates {
             url: htmlUrl,
             changelog: body,
             downloadUrl: downloadUrl,
-            sha256: _windowsZipSha256(data),
           );
           return _cachedUpdate;
         }
@@ -62,24 +60,6 @@ class GithubUpdates {
       }
     }
     return 'https://github.com/$repoOwner/$repoName/releases/download/v$tag/ClxyPro-$tag-Windows-x64.zip';
-  }
-
-  /// SHA-256 of the portable zip asset from its API `digest` field
-  /// (`sha256:<hex>`), '' when the asset or digest is absent — the
-  /// download then relies on the size check alone (Android v1.5.50).
-  static String _windowsZipSha256(Map<String, dynamic> data) {
-    final assets = data['assets'];
-    if (assets is List) {
-      for (final a in assets) {
-        if (a is Map<String, dynamic>) {
-          final name = a['name'] as String? ?? '';
-          if (name.endsWith('-Windows-x64.zip')) {
-            return AppUpdater.sha256FromDigest(a['digest']?.toString());
-          }
-        }
-      }
-    }
-    return '';
   }
 
   static bool _isNewer(String latest, String current) {

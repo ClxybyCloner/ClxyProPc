@@ -202,21 +202,3 @@ func TestWaitServingTimeout(t *testing.T) {
 		t.Fatal("a timeout must not mark the scan terminal: the supervisor may restage")
 	}
 }
-
-// The dual-stack scan can serve through an IPv6 edge: the peer
-// captured from aether's log line must include bracketed IPv6
-// endpoints, not only IPv4 (Android v1.5.49).
-func TestPeerRegexIPv6(t *testing.T) {
-	cases := map[string]string{
-		"relay 203.0.113.7:443 selected":             "203.0.113.7:443",
-		"relay [2606:4700:103::1]:443 selected":      "[2606:4700:103::1]:443",
-		"relay [2606:4700:103::2]:8443 selected":     "[2606:4700:103::2]:8443",
-		"socks5 server listening on 127.0.0.1:11819": "127.0.0.1:11819",
-		"no endpoint in this line":                   "",
-	}
-	for line, want := range cases {
-		if got := peerRegex.FindString(line); got != want {
-			t.Errorf("peerRegex(%q) = %q, want %q", line, got, want)
-		}
-	}
-}
